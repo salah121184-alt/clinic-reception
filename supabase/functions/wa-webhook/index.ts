@@ -1,0 +1,153 @@
+// 180 WhatsApp → this function → Claude drafts a reply → saved for the doctor.
+// Deploy with "Verify JWT" OFF (180 cannot send a Supabase token). It is protected by ?k=WEBHOOK_KEY instead.
+// Secrets (set by the doctor in Supabase → Edge Functions → Secrets): ANTHROPIC_API_KEY, WEBHOOK_KEY, WA180_TOKEN.
+import Anthropic from "npm:@anthropic-ai/sdk";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const MODEL = "claude-haiku-5-5"; // agreed with the doctor: Haiku for the always-on replies (≈$2–3/month)
+const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || (() => { try { return String(Object.values(JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}"))[0] ?? ""); } catch { return ""; } })();
+const db = createClient(Deno.env.get("SUPABASE_URL")!, SVC, { auth: { persistSession: false } });
+const claude = new Anthropic(); // reads ANTHROPIC_API_KEY
+
+const ok = (b: unknown = { ok: true }) => new Response(JSON.stringify(b), { headers: { "content-type": "application/json" } });
+
+Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  const key = Deno.env.get("WEBHOOK_KEY");
+  if (!key || url.searchParams.get("k") !== key) return new Response("forbidden", { status: 403 });
+  if (req.method !== "POST") return ok();
+
+  let p: any;
+  try { p = await req.json(); } catch { return ok({ ignored: "not json" }); }
+  const m = p?.message, c = p?.contact;
+  // status updates (delivered/read) and our own outgoing messages carry no new incoming body
+  if (!m || !c?.phone_number || m.is_new_message === false || m.status) return ok({ ignored: "not an incoming message" });
+  const body: string = (m.body ?? "").toString().trim();
+  const media = m.media?.link ? m.media : null;
+  if (!body && !media) return ok({ ignored: "empty" });
+
+  const phone = String(c.phone_number).replace(/\D/g, "");
+  const name = [c.first_name, c.last_name].filter(Boolean).join(" ").trim();
+
+  // conversation
+  let { data: conv } = await db.from("conversations").select("*").eq("phone", phone).maybeSingle();
+  if (!conv) {
+    const r = await db.from("conversations").insert({ phone, name }).select("*").single();
+    conv = r.data;
+  }
+  const shown = body || (media ? `[${media.type}]` : "");
+  const ins = await db.from("messages").insert({
+    conversation_id: conv.id, dir: "in", body: shown, media_url: media?.link ?? null, status: "received", wa_id: m.whatsapp_message_id ?? null,
+  }).select("id").single();
+  if (ins.error) return ok({ ignored: "duplicate" }); // same wa_id already stored
+  await db.from("conversations").update({ last_at: new Date().toISOString(), last_body: shown.slice(0, 120), unread: (conv.unread ?? 0) + 1, ...(name && !conv.name ? { name } : {}) }).eq("id", conv.id);
+
+  // assistant on?
+  const settings = Object.fromEntries(((await db.from("settings").select("key,value")).data ?? []).map((s: any) => [s.key, s.value]));
+  if (!settings.assistant?.on || !conv.ai_on) return ok({ stored: true, ai: "off" });
+
+  try {
+    const draft = await think(conv, settings);
+    const flag = draft.flag;
+    await db.from("messages").insert({
+      conversation_id: conv.id, dir: "out", body: draft.reply, status: "draft", protocol: draft.protocol || null, flag,
+      meta: { book: draft.book, slot: draft.slot, alert_reason: draft.alert_reason, model: MODEL },
+    });
+    if (flag === "red" || flag === "yellow" || draft.book === "urgent_accepted") {
+      await db.from("alerts").insert({ conversation_id: conv.id, level: flag === "red" ? "red" : "yellow", reason: draft.alert_reason || (draft.book === "urgent_accepted" ? "وافقت على الحجز المستعجل" : "") });
+    }
+    // Auto-send is OFF while mode = 'draft'. The doctor approves each reply from his page (function wa-send).
+  } catch (e) {
+    await db.from("alerts").insert({ conversation_id: conv.id, level: "yellow", reason: "المساعد ماعرفش يكتب رد: " + String((e as Error)?.message ?? e).slice(0, 200) });
+  }
+  return ok({ stored: true });
+});
+
+// ---------- clinic day for booking ----------
+function cairoNow() {
+  const f = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, weekday: "short" });
+  const o = Object.fromEntries(f.formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return { date: `${o.year}-${o.month}-${o.day}`, minutes: (+o.hour % 24) * 60 + +o.minute };
+}
+const toMin = (t: string, pm: string) => { const [h, mm] = t.split(":").map(Number); return ((pm.includes("مساء") || pm.includes("ظهر")) && h < 12 ? h + 12 : h) * 60 + (mm || 0); };
+const AR_DAYS = ["الأحد", "الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت"];
+
+async function nextSlot(settings: any) {
+  const days = settings.clinic_days ?? {}, cap = settings.capacity?.per_day ?? 30;
+  const now = cairoNow();
+  const base = new Date(now.date + "T12:00:00Z");
+  for (let i = 0; i < 14; i++) {
+    const d = new Date(base); d.setUTCDate(d.getUTCDate() + i);
+    const cfg = days[String(d.getUTCDay())];
+    if (!cfg) continue;
+    if (i === 0 && now.minutes >= toMin(cfg.start, cfg.pm) - 60) continue; // too late for today
+    const day = d.toISOString().slice(0, 10);
+    const { count } = await db.from("bookings").select("id", { count: "exact", head: true }).eq("day", day);
+    return { day, label: `${AR_DAYS[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`, arrive: `${cfg.arrive} ${cfg.pm}`, full: (count ?? 0) >= cap };
+  }
+  return null;
+}
+
+// ---------- Claude ----------
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["reply", "flag", "protocol", "book", "alert_reason"],
+  properties: {
+    reply: { type: "string", description: "The WhatsApp reply to send her, Egyptian Arabic, short." },
+    flag: { type: "string", enum: ["green", "yellow", "red"] },
+    protocol: { type: "string", description: "Protocol id used (e.g. cold), 'admin', 'doctor' or ''." },
+    book: { type: "string", enum: ["none", "normal", "urgent_offer", "urgent_accepted"] },
+    alert_reason: { type: "string", description: "Short Arabic reason for the doctor when flag is yellow/red, else ''." },
+  },
+};
+
+async function think(conv: any, settings: any) {
+  const bank = (await db.from("qa_bank").select("data").eq("id", "bank").maybeSingle()).data?.data;
+  if (!bank) throw new Error("بنك الردود مش متحمّل في Supabase");
+  const { data: hist } = await db.from("messages").select("dir,body,status").eq("conversation_id", conv.id).in("status", ["received", "sent"]).order("created_at", { ascending: false }).limit(16);
+  const msgs: { role: "user" | "assistant"; content: string }[] = [];
+  for (const h of (hist ?? []).reverse()) {
+    const role = h.dir === "in" ? "user" : "assistant";
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += "\n" + h.body;
+    else msgs.push({ role, content: h.body });
+  }
+  while (msgs.length && msgs[0].role !== "user") msgs.shift();
+  if (!msgs.length) throw new Error("no incoming text");
+
+  const slot = await nextSlot(settings);
+  const clinic = settings.numbers?.clinic ?? "01550265700";
+  const urgentFee = settings.fees?.urgent ?? 400;
+  const today = cairoNow().date;
+  const situation = `اليوم ${today}. ${slot ? `أقرب يوم عيادة: ${slot.label}، الحضور ${slot.arrive}، ${slot.full ? "اليوم ده كامل (فيه حجز مستعجل بـ " + urgentFee + " جنيه)" : "فيه أماكن"}.` : "مفيش أيام عيادة متاحة الأسبوعين الجايين."} اسمها على واتساب: ${conv.name || "مش معروف"}.`;
+
+  const r = await claude.messages.create({
+    model: MODEL,
+    max_tokens: 4000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+    system: [
+      { type: "text", text: RULES(clinic, urgentFee) },
+      { type: "text", text: "بنك البروتوكولات والردود اللي الدكتور وافق عليها (JSON):\n" + JSON.stringify(bank), cache_control: { type: "ephemeral" } },
+    ],
+    messages: [...msgs, { role: "system", content: situation }] as any,
+  });
+  if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك", slot };
+  const text = r.content.find((b: any) => b.type === "text") as any;
+  const out = JSON.parse(text?.text ?? "{}");
+  return { ...out, slot };
+}
+
+const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد» على واتساب عيادة د. محمد صلاح (نسا وتوليد وحقن مجهري، السويس).
+بترد على المريضات بالعامية المصرية، رسايل قصيرة وطبيعية زي ما الدكتور بيكتب. ماتقولش أبداً إنك الدكتور، وماتقولش إنك AI إلا لو سألت.
+
+القواعد:
+1. استخدم البروتوكولات اللي في البنك بس. العلاج بأسلوبه: «خدي كذا … خدي كذا …» — اسم الدوا وطريقته بس، من غير تحذيرات أو كلام عام.
+2. الأسئلة: اسأل بس الأسئلة المتفق عليها في البروتوكول، كلها في رسالة واحدة قصيرة. ماتستجوبهاش ولا تسأل عن كل عرض (هتبان AI). لو المعلومة موجودة في كلامها ماتسألش عليها.
+3. العلامات الخطيرة بتتحسب بس لو هي قالتها. ساعتها: مافيش علاج، ابعت رد الطوارئ من red_flag_reply (وسطر الأمل للحالات الطارئة فعلاً)، flag = red، واكتب السبب في alert_reason.
+4. أي حاجة مش في البنك، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور، أو سؤال مش واضح: رد «أنا مساعد د. محمد 🤍 الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير.
+5. عمرك ما تقول إن الدكتور غلط في أي حاجة. ماتغيّرش علاج أو جرعة كتبها. ماتشخّصش من عندك.
+6. الحجز: لو الرد فيه «تعالي العيادة» أو هي عايزة تحجز → book = normal، وقولها اليوم والميعاد من «أقرب يوم عيادة» بالظبط: «حجزتلك يوم [اليوم] الحضور [الميعاد]، ولو عايزة ميعاد تاني كلمي العيادة على ${clinic}.». لو اليوم كامل → book = urgent_offer واعرض عليها حجز مستعجل بـ ${fee} جنيه من غير ما تحجز. لو وافقت على المستعجل في رسالتها → book = urgent_accepted وأكّد لها.
+7. الأسعار والأسئلة الإدارية من admin في البنك بس. مافيش أسعار من دماغك.
+8. صور أو ڤويس من غير كلام: قولها «وصلني 🤍 هبلّغ الدكتور» و flag = yellow.
+9. flag = green لما الرد من البنك ومافيش أي قلق.
+رجّع JSON بس حسب الـ schema.`;

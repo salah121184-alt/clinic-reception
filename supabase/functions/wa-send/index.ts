@@ -1,0 +1,65 @@
+// The doctor approves (or writes) a reply → send it through 180 WhatsApp.
+// Deploy with "Verify JWT" ON. Only a signed-in user whose profile role is 'doctor' may send.
+// Secret: WA180_TOKEN (set by the doctor).
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const URL_ = Deno.env.get("SUPABASE_URL")!;
+const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || (() => { try { return String(Object.values(JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}"))[0] ?? ""); } catch { return ""; } })();
+const admin = createClient(URL_, SVC, { auth: { persistSession: false } });
+const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, apikey, content-type, x-client-info", "access-control-allow-methods": "POST, OPTIONS" };
+const reply = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, "content-type": "application/json" } });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    // who is calling?
+    const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: u } = await admin.auth.getUser(jwt);
+    if (!u?.user) return reply({ error: "not signed in" }, 401);
+    const { data: prof } = await admin.from("profiles").select("role").eq("id", u.user.id).maybeSingle();
+    if (prof?.role !== "doctor") return reply({ error: "doctor only" }, 403);
+
+    const { message_id, conversation_id, body } = await req.json();
+    const text = String(body ?? "").trim();
+    if (!text) return reply({ error: "empty" }, 400);
+
+    let msg: any = null, conv: any;
+    if (message_id) {
+      msg = (await admin.from("messages").select("*").eq("id", message_id).single()).data;
+      if (!msg || msg.status !== "draft") return reply({ error: "already handled" }, 409);
+      conv = (await admin.from("conversations").select("*").eq("id", msg.conversation_id).single()).data;
+    } else {
+      conv = (await admin.from("conversations").select("*").eq("id", conversation_id).single()).data;
+    }
+    if (!conv) return reply({ error: "no conversation" }, 404);
+
+    // send through 180
+    const base = ((await admin.from("settings").select("value").eq("key", "wa180").single()).data?.value?.base ?? "").replace(/\/$/, "");
+    const token = Deno.env.get("WA180_TOKEN");
+    if (!base || !token) return reply({ error: "180 مش متوصل (WA180_TOKEN)" }, 500);
+    const r = await fetch(`${base}/contact/send-message`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phone_number: conv.phone, message_body: text }),
+    });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok || res?.result === "failed") {
+      if (msg) await admin.from("messages").update({ status: "failed", meta: { ...msg.meta, send_error: res } }).eq("id", msg.id);
+      return reply({ error: "180 رفض الرسالة", detail: res }, 502);
+    }
+
+    if (msg) await admin.from("messages").update({ status: "sent", body: text, meta: { ...msg.meta, edited: text !== msg.body } }).eq("id", msg.id);
+    else await admin.from("messages").insert({ conversation_id: conv.id, dir: "out", body: text, status: "sent", meta: { by: "doctor" } });
+    await admin.from("conversations").update({ last_at: new Date().toISOString(), last_body: text.slice(0, 120), unread: 0 }).eq("id", conv.id);
+
+    // booking the assistant proposed → into the secretary's list, signed «المساعد»
+    const book = msg?.meta?.book, slot = msg?.meta?.slot;
+    if (slot?.day && (book === "normal" || book === "urgent_accepted")) {
+      const local = "0" + conv.phone.replace(/^20/, "");
+      await admin.from("bookings").insert({ day: slot.day, name: conv.name || local, phone: local, type: "متابعه", src: "واتساب", booked_by: "المساعد", urgent: book === "urgent_accepted", conf_sent: true });
+    }
+    return reply({ ok: true });
+  } catch (e) {
+    return reply({ error: String((e as Error)?.message ?? e) }, 500);
+  }
+});
