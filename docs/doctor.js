@@ -9,7 +9,7 @@ const BOOK = { normal: 'هيحجزها', urgent_offer: 'عرض مستعجل', ur
 const when = t => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const local = p => '0' + String(p || '').replace(/^20/, '');
 
-let tab = 'need', open = null, CONV = [], DRAFTS = [], ALERTS = [], settings = {};
+let tab = 'need', open = null, CONV = [], DRAFTS = [], ALERTS = [], PAT = {}, settings = {};
 
 // ---------- auth ----------
 async function boot() {
@@ -39,6 +39,9 @@ async function loadAll() {
   ]);
   settings = Object.fromEntries((s.data || []).map(x => [x.key, x.value]));
   CONV = c.data || []; DRAFTS = d.data || []; ALERTS = a.data || [];
+  const pids = [...new Set(CONV.map(x => x.patient_id).filter(Boolean))];
+  PAT = {};
+  if (pids.length) { const { data: ps } = await sb.from('patients').select('*').in('id', pids); for (const x of ps || []) PAT[x.id] = x }
   render();
 }
 let t; function live() {
@@ -55,6 +58,37 @@ async function send(payload, btn) {
   btn && (btn.disabled = false);
   if (error || data?.error) { alert('ماتبعتتش: ' + (data?.error || error?.message || '')); return false }
   return true;
+}
+
+// ---------- her file ----------
+const weeks = lmp => { const w = Math.floor((Date.now() - new Date(lmp)) / 6048e5); return w >= 0 && w <= 44 ? w : null };
+function fileCard(c) {
+  const p = c.patient_id && PAT[c.patient_id];
+  if (p) {
+    const s = p.summary || {}, lv = s.lastVisit || {}, w = s.pregnancy?.lmp ? weeks(s.pregnancy.lmp) : null;
+    const row = (k, v) => v ? `<div><span class="ph">${k}:</span> ${esc(v)}</div>` : '';
+    return `<div class="file"><div class="head" style="margin:0"><span class="nm">📁 ${esc(p.name_ar || p.name)}</span><span class="ph">${esc(p.name_ar ? p.name : '')}</span>
+        <button class="link" data-unlink="${c.id}" style="margin-inline-start:auto">مش هي؟</button></div>
+      ${s.alerts ? `<div class="danger">⚠ ${esc(s.alerts)}</div>` : ''}
+      ${w !== null ? `<div class="preg">حامل · الأسبوع ${w}${s.pregnancy.edd ? ' · الولادة المتوقعة ' + esc(s.pregnancy.edd) : ''}</div>` : (s.episode?.kind ? `<div class="preg">${esc(s.episode.kind)}</div>` : '')}
+      ${row('السن', s.age)}${row('Obstetric', s.obstetricHx)}${row('Medical', s.medicalHx)}${row('Surgical', s.surgicalHx)}${row('Risk', (s.risks || []).join('، '))}
+      ${lv.date ? `<div class="lbl">آخر زيارة ${esc(lv.date)}</div>${row('الشكوى', lv.complaint)}${row('السونار', lv.ultrasound)}${row('العلاج', lv.rx)}${row('ملاحظات', lv.notes)}` : ''}
+      ${s.nextVisit ? row('الزيارة الجاية', s.nextVisit + (s.nextNotes ? ' — ' + s.nextNotes : '')) : ''}</div>`;
+  }
+  const cand = (c.candidates || []).map(x => `<button class="btn ghost sm" data-link="${c.id}" data-pid="${esc(x.id)}">${esc(x.name_ar || x.name)}${x.name_ar && x.name ? ' · ' + esc(x.name) : ''}</button>`).join('');
+  return `<div class="file none"><div class="ph">${cand ? 'يمكن تكون واحدة من دول — اختار ملفها:' : (c.name_asked ? 'مالقيناش ملفها برقمها — المساعد سألها على اسمها.' : 'مالقيناش ملفها برقمها.')}</div>
+    ${cand ? `<div class="acts" style="justify-content:flex-start">${cand}</div>` : ''}
+    <div class="srch"><input placeholder="دوّر على ملفها بالاسم أو الرقم…" data-q="${c.id}"><div class="res" data-r="${c.id}"></div></div></div>`;
+}
+function wireFiles(root) {
+  root.querySelectorAll('[data-link]').forEach(b => b.onclick = async () => { await sb.from('conversations').update({ patient_id: b.dataset.pid, candidates: [] }).eq('id', +b.dataset.link); await loadAll(); if (open) openChat(open, true) });
+  root.querySelectorAll('[data-unlink]').forEach(b => b.onclick = async () => { await sb.from('conversations').update({ patient_id: null }).eq('id', +b.dataset.unlink); await loadAll(); if (open) openChat(open, true) });
+  root.querySelectorAll('[data-q]').forEach(inp => { let tm; inp.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
+    const q = inp.value.trim(), box = root.querySelector(`[data-r="${inp.dataset.q}"]`); if (q.length < 3) { box.innerHTML = ''; return }
+    const { data } = await sb.rpc('find_patients', { q, n: 6 });
+    box.innerHTML = (data || []).map(x => `<button class="btn ghost sm" data-link="${inp.dataset.q}" data-pid="${esc(x.id)}">${esc(x.name_ar || x.name)}${x.name_ar ? ' · ' + esc(x.name) : ''} <span class="ph num">${esc((x.phones || [])[0] || '')}</span></button>`).join('') || '<span class="ph">مفيش</span>';
+    wireFiles(box);
+  }, 300) } });
 }
 
 // ---------- render ----------
@@ -84,6 +118,7 @@ async function renderNeed() {
         ${m.book && m.book !== 'none' ? `<span class="chip book">${BOOK[m.book]}${m.slot ? ' · ' + esc(m.slot.label) : ''}</span>` : ''}
         <span class="ph" style="margin-inline-start:auto">${when(d.created_at)}</span></div>
       ${al?.reason || m.alert_reason ? `<div class="lbl">ليه محتاجاك: ${esc(al?.reason || m.alert_reason)}</div>` : ''}
+      ${fileCard(c)}
       <div class="lbl">هي كتبت</div>${hers.map(h => `<div class="her">${esc(h.body)}</div>`).join('')}
       <div class="lbl">المساعد عايز يرد</div><textarea>${esc(d.body)}</textarea>
       <div class="acts"><button class="btn ghost" data-a="chat">افتح المحادثة</button><button class="btn ghost" data-a="drop">مش هبعت</button><button class="btn" data-a="send">ابعت</button></div>
@@ -93,6 +128,7 @@ async function renderNeed() {
     return `<div class="card alert" data-al="${a.id}"><div><span class="chip ${a.level}">${a.level === 'red' ? 'خطر' : 'تنبيه'}</span> <span class="nm">${esc(c.name || local(c.phone))}</span><div class="ph">${esc(a.reason)}</div></div>
       <div class="acts" style="margin:0"><button class="btn ghost" data-a="chat">افتح</button><button class="btn ghost" data-a="done">خلاص</button></div></div>`;
   }).join('');
+  wireFiles(v);
   $$('#v-need [data-d]').forEach(card => {
     const d = DRAFTS.find(x => x.id == card.dataset.d);
     card.querySelector('[data-a=send]').onclick = async e => { if (await send({ message_id: d.id, body: card.querySelector('textarea').value }, e.target)) { await closeAlerts(d.conversation_id); loadAll() } };
@@ -122,9 +158,11 @@ async function openChat(id, quiet) {
   const keep = v.querySelector('#rbox')?.value || '';
   v.innerHTML = `<div class="card"><div class="head"><button class="link" id="back">→ رجوع</button><span class="nm">${esc(c.name || 'من غير اسم')}</span><span class="ph num">${esc(local(c.phone))}</span>
       <label class="sw" style="margin-inline-start:auto"><input type="checkbox" id="aiOne" ${c.ai_on ? 'checked' : ''}><i></i><span>المساعد في المحادثة دي</span></label></div>
+    ${fileCard(c)}
     <div class="thread">${(ms || []).map(m => `<div class="b ${m.dir === 'in' ? 'in' : m.status === 'sent' ? 'out' : m.status}">${esc(m.body)}<small>${when(m.created_at)}${m.status === 'draft' ? ' · مسودة مستنياك' : m.status === 'discarded' ? ' · ماتبعتتش' : m.status === 'failed' ? ' · فشلت' : ''}</small></div>`).join('')}</div>
     <textarea id="rbox" placeholder="اكتب ردك هنا…">${esc(keep)}</textarea>
     <div class="acts"><button class="btn" id="rsend">ابعت</button></div></div>`;
+  wireFiles(v);
   $('#back').onclick = () => { open = null; renderList() };
   $('#aiOne').onchange = async e => { await sb.from('conversations').update({ ai_on: e.target.checked }).eq('id', id); loadAll() };
   $('#rsend').onclick = async e => { const body = $('#rbox').value.trim(); if (!body) return; if (await send({ conversation_id: id, body }, e.target)) { $('#rbox').value = ''; await closeAlerts(id); openChat(id) } };

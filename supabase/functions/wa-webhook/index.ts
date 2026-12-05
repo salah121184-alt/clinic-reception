@@ -42,12 +42,15 @@ Deno.serve(async (req) => {
   if (ins.error) return ok({ ignored: "duplicate" }); // same wa_id already stored
   await db.from("conversations").update({ last_at: new Date().toISOString(), last_body: shown.slice(0, 120), unread: (conv.unread ?? 0) + 1, ...(name && !conv.name ? { name } : {}) }).eq("id", conv.id);
 
+  // her file from Clinic Desk: by phone first, then by the full name she sends
+  const file = await matchFile(conv, phone, body);
+
   // assistant on?
   const settings = Object.fromEntries(((await db.from("settings").select("key,value")).data ?? []).map((s: any) => [s.key, s.value]));
   if (!settings.assistant?.on || !conv.ai_on) return ok({ stored: true, ai: "off" });
 
   try {
-    const draft = await think(conv, settings);
+    const draft = await think(conv, settings, file);
     const flag = draft.flag;
     await db.from("messages").insert({
       conversation_id: conv.id, dir: "out", body: draft.reply, status: "draft", protocol: draft.protocol || null, flag,
@@ -62,6 +65,53 @@ Deno.serve(async (req) => {
   }
   return ok({ stored: true });
 });
+
+// ---------- her file ----------
+// Returns { patient, askName } — patient = the matched file (or null), askName = ask her for her full name in this reply.
+async function matchFile(conv: any, phone: string, body: string) {
+  if (conv.patient_id) {
+    const { data } = await db.from("patients").select("*").eq("id", conv.patient_id).maybeSingle();
+    if (data) return { patient: data, askName: false };
+  }
+  const local = "0" + phone.replace(/^20/, "");
+  const byPhone = (await db.from("patients").select("*").contains("phones", [local]).limit(3)).data ?? [];
+  if (byPhone.length === 1) {
+    await db.from("conversations").update({ patient_id: byPhone[0].id, candidates: [] }).eq("id", conv.id);
+    return { patient: byPhone[0], askName: false };
+  }
+  if (byPhone.length > 1) { // same number on more than one file: the doctor picks
+    await db.from("conversations").update({ candidates: byPhone.map((p: any) => ({ id: p.id, name: p.name, name_ar: p.name_ar })) }).eq("id", conv.id);
+    return { patient: null, askName: false };
+  }
+  if (!conv.name_asked) {
+    await db.from("conversations").update({ name_asked: true }).eq("id", conv.id);
+    return { patient: null, askName: true };
+  }
+  // we asked for her name before: try this message as a name
+  const words = body.replace(/[^\p{L}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  if (words.split(" ").length >= 2 && words.length <= 60) {
+    const { data: found } = await db.rpc("find_patients", { q: words, n: 5 });
+    const good = (found ?? []).filter((f: any) => f.score >= 0.45);
+    if (good.length === 1 || (good.length > 1 && good[0].score - good[1].score >= 0.25 && good[0].score >= 0.7)) {
+      // clear match → still the doctor confirms it on his page; we only suggest
+      await db.from("conversations").update({ candidates: [good[0]] }).eq("id", conv.id);
+    } else if (good.length) {
+      await db.from("conversations").update({ candidates: good }).eq("id", conv.id);
+    }
+  }
+  return { patient: null, askName: false };
+}
+
+// what the assistant may use from her file: pregnancy and its week only (never sent to her as file content)
+function fileNote(file: any) {
+  if (!file?.patient) return file?.askName ? "مش لاقيين ملفها برقمها. في آخر ردك اطلب منها بلطف: «ممكن اسمك بالكامل عشان أفتح ملفك؟»." : "";
+  const s = file.patient.summary ?? {};
+  const preg = s.pregnancy?.lmp ? (() => {
+    const w = Math.floor((Date.now() - new Date(s.pregnancy.lmp).getTime()) / (7 * 864e5));
+    return w >= 0 && w <= 44 ? `حامل في الأسبوع ${w}` : "";
+  })() : "";
+  return `ملفها موجود عند الدكتور${preg ? " — " + preg : ""}. ماتسألهاش عن حاجة مكتوبة هنا، وماتبعتلهاش أي حاجة من ملفها.`;
+}
 
 // ---------- clinic day for booking ----------
 function cairoNow() {
@@ -102,7 +152,7 @@ const SCHEMA = {
   },
 };
 
-async function think(conv: any, settings: any) {
+async function think(conv: any, settings: any, file: any) {
   const bank = (await db.from("qa_bank").select("data").eq("id", "bank").maybeSingle()).data?.data;
   if (!bank) throw new Error("بنك الردود مش متحمّل في Supabase");
   const { data: hist } = await db.from("messages").select("dir,body,status").eq("conversation_id", conv.id).in("status", ["received", "sent"]).order("created_at", { ascending: false }).limit(16);
@@ -119,7 +169,7 @@ async function think(conv: any, settings: any) {
   const clinic = settings.numbers?.clinic ?? "01550265700";
   const urgentFee = settings.fees?.urgent ?? 400;
   const today = cairoNow().date;
-  const situation = `اليوم ${today}. ${slot ? `أقرب يوم عيادة: ${slot.label}، الحضور ${slot.arrive}، ${slot.full ? "اليوم ده كامل (فيه حجز مستعجل بـ " + urgentFee + " جنيه)" : "فيه أماكن"}.` : "مفيش أيام عيادة متاحة الأسبوعين الجايين."} اسمها على واتساب: ${conv.name || "مش معروف"}.`;
+  const situation = `اليوم ${today}. ${slot ? `أقرب يوم عيادة: ${slot.label}، الحضور ${slot.arrive}، ${slot.full ? "اليوم ده كامل (فيه حجز مستعجل بـ " + urgentFee + " جنيه)" : "فيه أماكن"}.` : "مفيش أيام عيادة متاحة الأسبوعين الجايين."} اسمها على واتساب: ${conv.name || "مش معروف"}. ${fileNote(file)}`;
 
   const r = await claude.messages.create({
     model: MODEL,
