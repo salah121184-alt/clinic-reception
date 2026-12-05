@@ -106,6 +106,7 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
 .login h2{margin:0 0 4px;font-size:24px}.login p{margin:0 0 16px;color:var(--soft);font-size:15px}
 .err{color:var(--red);font-size:14px;min-height:20px;margin-top:8px}
 .who{font-size:13px;color:var(--soft);background:transparent;border:0;font:inherit;cursor:pointer}
+.pickb{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pickb .btn{font-size:20px;padding:18px 0}
 .urg{background:#ff9f0a22;color:#b25e00;border-radius:999px;padding:0 8px;font-size:13px}
 .off-net{position:fixed;top:0;left:0;right:0;background:var(--orange);color:#fff;text-align:center;font-size:14px;padding:4px;z-index:40;display:none}
 </style>
@@ -115,16 +116,21 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
 <section class="card login" id="login" hidden>
   <h2>الاستقبال</h2><p>عيادة د. محمد صلاح</p>
   <form class="form" id="loginf" style="padding:0">
-    <div class="f"><label>الإيميل</label><input name="email" type="email" dir="ltr" autocomplete="username" required></div>
+    <input name="user" type="text" autocomplete="username" value="reception" hidden>
     <div class="f"><label>الباسورد</label><input name="pass" type="password" dir="ltr" autocomplete="current-password" required></div>
     <button class="btn" type="submit">دخول</button><div class="err" id="lerr"></div>
   </form>
+</section>
+<section class="card login" id="pick" hidden>
+  <h2>مين بتشتغل دلوقتي؟</h2><p>اختاري اسمك</p>
+  <div class="pickb"><button class="btn" data-n="مريم">مريم</button><button class="btn" data-n="مياده">مياده</button></div>
+  <div style="text-align:center;margin-top:16px"><button class="who" id="out2">خروج</button></div>
 </section>
 <div id="app" hidden>
 <div class="top"><div class="topin">
   <h1>الاستقبال</h1>
   <div class="seg" id="tabs"><button class="on" data-t="book">الحجوزات</button><button data-t="chk">الاطمئنان <span class="num" id="chkn"></span></button></div>
-  <button class="who" id="who" title="خروج"></button>
+  <div><button class="who" id="who" title="تغيير الاسم"></button> <button class="who" id="out">خروج</button></div>
 </div></div>
 
 <main id="v-book">

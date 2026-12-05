@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, RECEPTION_EMAIL } from './config.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
@@ -29,23 +29,32 @@ async function boot() {
   if (!session) return showLogin();
   const { data: prof } = await sb.from('profiles').select('name,role').eq('id', session.user.id).maybeSingle();
   if (!prof) { await sb.auth.signOut(); return showLogin('الحساب ده مش متسجل في العيادة') }
-  me = prof;
-  $('#login').hidden = true; $('#app').hidden = false;
-  $('#who').textContent = `${prof.name} · خروج`;
+  me = { ...prof };
+  if (prof.role === 'secretary') {
+    const n = localStorage.getItem('rc_name');
+    if (!BY.includes(n)) { $('#login').hidden = true; $('#app').hidden = true; $('#pick').hidden = false; return }
+    me.name = n;
+  }
+  $('#login').hidden = true; $('#pick').hidden = true; $('#app').hidden = false;
+  $('#who').textContent = `${me.name} · تغيير`;
   const { data: st } = await sb.from('settings').select('key,value');
   for (const s of st || []) { if (s.key === 'clinic_days') DAYS = s.value; if (s.key === 'numbers') NUM = s.value }
   if (!isClinic(sel)) sel = nextClinic(T);
   await load(); newForm(); render(); live();
 }
 function nextClinic(k) { let d = parse(k); for (let i = 0; i < 14; i++) { if (isClinic(key(d))) return key(d); d = addD(d, 1) } return k }
-function showLogin(msg = '') { $('#app').hidden = true; $('#login').hidden = false; $('#lerr').textContent = msg }
+function showLogin(msg = '') { $('#app').hidden = true; $('#pick').hidden = true; $('#login').hidden = false; $('#lerr').textContent = msg }
 $('#loginf').addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target; $('#lerr').textContent = '';
-  const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.pass.value });
-  if (error) { $('#lerr').textContent = 'الإيميل أو الباسورد غلط'; return }
+  const { error } = await sb.auth.signInWithPassword({ email: RECEPTION_EMAIL, password: f.pass.value });
+  if (error) { $('#lerr').textContent = 'الباسورد غلط'; return }
   boot();
 });
-$('#who').onclick = async () => { await sb.auth.signOut(); location.reload() };
+const clearName = () => localStorage.setItem('rc_name', '');
+const out = async () => { clearName(); await sb.auth.signOut(); location.reload() };
+$('#out').onclick = out; $('#out2').onclick = out;
+$('#who').onclick = () => { if (me?.role !== 'secretary') return; clearName(); location.reload() };
+$$('#pick [data-n]').forEach(b => b.onclick = () => { localStorage.setItem('rc_name', b.dataset.n); location.reload() });
 
 // ---------- data ----------
 async function load() {
