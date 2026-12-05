@@ -18,7 +18,7 @@ async function boot() {
   const { data: prof } = await sb.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
   if (prof?.role !== 'doctor') { await sb.auth.signOut(); return showLogin('الحساب ده مش حساب الدكتور') }
   $('#login').hidden = true; $('#app').hidden = false;
-  await loadAll(); live();
+  await loadAll(); live(); setupPush(); openFromLink(location.href);
 }
 function showLogin(msg = '') { $('#app').hidden = true; $('#login').hidden = false; $('#lerr').textContent = msg }
 $('#loginf').addEventListener('submit', async e => {
@@ -176,5 +176,59 @@ $('#master').onchange = async e => {
   const { error } = await sb.from('settings').update({ value }).eq('key', 'assistant');
   if (error) alert('ماتحفظش'); loadAll();
 };
+
+// ---------- deep link from a notification: doctor.html?c=<conversation id> ----------
+function openFromLink(href) {
+  const id = +new URL(href, location.href).searchParams.get('c');
+  if (!id) return;
+  history.replaceState(null, '', location.pathname);
+  tab = 'chats'; $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
+  $('#v-need').hidden = true; $('#v-chats').hidden = false;
+  openChat(id);
+}
+navigator.serviceWorker?.addEventListener('message', e => e.data?.open && openFromLink(e.data.open));
+const clearBadge = () => { navigator.clearAppBadge?.().catch(() => {}); navigator.serviceWorker?.ready.then(r => r.getNotifications()).then(ns => ns.forEach(n => n.close())).catch(() => {}) };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) clearBadge() });
+
+// ---------- notifications on his phone (free web push) ----------
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushOK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64 = s => { const p = '='.repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)) };
+function sheet(html) { const el = $('#sheet'); el.innerHTML = html + '<div class="acts"><button class="btn ghost" id="shx">تمام</button></div>'; el.hidden = false; $('#shx').onclick = () => el.hidden = true }
+
+async function setupPush() {
+  clearBadge();
+  const bell = $('#bell'); bell.hidden = false;
+  const reg = pushOK ? await navigator.serviceWorker.register('./sw.js') : null;
+  const sub = reg ? await reg.pushManager.getSubscription() : null;
+  const on = !!sub && Notification.permission === 'granted';
+  bell.classList.toggle('on', on); bell.textContent = on ? '🔔 الإشعارات شغالة' : '🔕 شغّل الإشعارات';
+  if (on) sb.from('push_subs').upsert({ endpoint: sub.endpoint, sub: sub.toJSON(), ua: navigator.userAgent.slice(0, 160) }, { onConflict: 'endpoint' });
+  bell.onclick = async () => {
+    if (isIOS && !standalone) return sheet(`<b>عشان الإشعارات توصلك على الأيفون:</b><ol>
+      <li>افتح الصفحة دي من <b>Safari</b>.</li><li>دوس زرار المشاركة <b>⬆︎</b> تحت.</li>
+      <li>اختار <b>Add to Home Screen</b> ثم <b>Add</b>.</li><li>افتح «مساعدي» من الأيقونة الجديدة، وادخل بالباسورد، ودوس 🔕 تاني.</li></ol>`);
+    if (!pushOK) return sheet('الجهاز ده مش بيدعم الإشعارات من المتصفح.');
+    if (on) return testPush(bell);
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') return sheet('الإشعارات اتقفلت. افتحها من: الإعدادات ← الإشعارات ← مساعدي ← Allow Notifications.');
+    bell.disabled = true;
+    try {
+      const { data: k } = await sb.functions.invoke('push', { method: 'GET' });
+      const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(k.publicKey) });
+      const { error } = await sb.from('push_subs').upsert({ endpoint: s.endpoint, sub: s.toJSON(), ua: navigator.userAgent.slice(0, 160) }, { onConflict: 'endpoint' });
+      if (error) throw error;
+      await setupPush(); await testPush($('#bell'));
+    } catch (e) { sheet('ماقدرتش أشغّل الإشعارات: ' + esc(e?.message || e)) }
+    finally { bell.disabled = false }
+  };
+}
+async function testPush(btn) {
+  btn.disabled = true;
+  const { data, error } = await sb.functions.invoke('push', { body: { test: true } });
+  btn.disabled = false;
+  sheet(error || !data?.sent ? 'الإشعار التجريبي ماوصلش. جرّب تقفل الأبلكيشن وتفتحه تاني.' : 'بعتلك إشعار تجريبي 🔔 — لو وصلك يبقى كله تمام.<br><span class="ph">وعشان يرن حتى في وضع عدم الإزعاج: الإعدادات ← Focus ← Do Not Disturb ← Apps ← ضيف «مساعدي».</span>');
+}
 
 boot();

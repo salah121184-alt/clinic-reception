@@ -1,8 +1,9 @@
 // 180 WhatsApp → this function → Claude drafts a reply → saved for the doctor.
-// Deploy with "Verify JWT" OFF (180 cannot send a Supabase token). It is protected by ?k=WEBHOOK_KEY instead.
-// Secrets (set by the doctor in Supabase → Edge Functions → Secrets): ANTHROPIC_API_KEY, WEBHOOK_KEY, WA180_TOKEN.
+// Deploy with "Verify JWT" OFF (180 cannot send a Supabase token). It is protected by ?k=<webhook_key from public.app_secrets> instead.
+// Secrets (set by the doctor in Supabase → Edge Functions → Secrets): ANTHROPIC_API_KEY, WA180_TOKEN.
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { pushAll } from "../_shared/push.ts";
 
 const MODEL = "claude-haiku-5-5"; // agreed with the doctor: Haiku for the always-on replies (≈$2–3/month)
 const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || (() => { try { return String(Object.values(JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}"))[0] ?? ""); } catch { return ""; } })();
@@ -13,7 +14,8 @@ const ok = (b: unknown = { ok: true }) => new Response(JSON.stringify(b), { head
 
 Deno.serve(async (req) => {
   const url = new URL(req.url);
-  const key = Deno.env.get("WEBHOOK_KEY");
+  // The key lives in public.app_secrets (RLS on, no policies: only this function's service role reads it).
+  const key = Deno.env.get("WEBHOOK_KEY") || (await db.from("app_secrets").select("value").eq("name", "webhook_key").maybeSingle()).data?.value;
   if (!key || url.searchParams.get("k") !== key) return new Response("forbidden", { status: 403 });
   if (req.method !== "POST") return ok();
 
@@ -47,7 +49,10 @@ Deno.serve(async (req) => {
 
   // assistant on?
   const settings = Object.fromEntries(((await db.from("settings").select("key,value")).data ?? []).map((s: any) => [s.key, s.value]));
-  if (!settings.assistant?.on || !conv.ai_on) return ok({ stored: true, ai: "off" });
+  if (!settings.assistant?.on || !conv.ai_on) {
+    await pushAll(db, { title: `💬 ${conv.name || "0" + phone.replace(/^20/, "")}`, body: shown.slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    return ok({ stored: true, ai: "off" });
+  }
 
   try {
     const draft = await think(conv, settings, file);
@@ -59,9 +64,14 @@ Deno.serve(async (req) => {
     if (flag === "red" || flag === "yellow" || draft.book === "urgent_accepted") {
       await db.from("alerts").insert({ conversation_id: conv.id, level: flag === "red" ? "red" : "yellow", reason: draft.alert_reason || (draft.book === "urgent_accepted" ? "وافقت على الحجز المستعجل" : "") });
     }
+    // ping his phone (free web push); the lock screen shows who and why, never her file
+    const who = conv.name || ("0" + phone.replace(/^20/, ""));
+    const TITLE: Record<string, string> = { red: "🔴 حالة خطر", yellow: "🟠 محتاجاك", green: "🟢 رد جاهز" };
+    await pushAll(db, { title: `${TITLE[flag] ?? "رسالة جديدة"} — ${who}`, body: (draft.alert_reason || body || "رسالة جديدة").slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
     // Auto-send is OFF while mode = 'draft'. The doctor approves each reply from his page (function wa-send).
   } catch (e) {
     await db.from("alerts").insert({ conversation_id: conv.id, level: "yellow", reason: "المساعد ماعرفش يكتب رد: " + String((e as Error)?.message ?? e).slice(0, 200) });
+    await pushAll(db, { title: `🟠 محتاجاك — ${conv.name || phone}`, body: "المساعد ماعرفش يكتب رد، شوف الرسالة.", url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
   }
   return ok({ stored: true });
 });
