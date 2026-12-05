@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>الاستقبال — عيادة د. محمد صلاح</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: quiet, tidy, Apple-like — the secretary books and marks arrivals, nothing else.
+IDEA: an iOS Settings-style grouped list: one form card, one day list.
+PICTURE: the day's big count and the booking list are the picture.
+COLOUR and TYPE: #f5f5f7 ground, white cards, system blue, green for arrival; SF / IBM Plex Sans Arabic.
+LAYOUT: count on top, form card, then the list; form left / list right on wide screens.
+*/
+:root{color-scheme:light;--bg:#f5f5f7;--card:#fff;--ink:#1d1d1f;--soft:#6e6e73;--line:#e5e5ea;--fill:#f2f2f7;--blue:#0071e3;--green:#34c759;--orange:#ff9f0a;--red:#ff3b30}
+*{box-sizing:border-box;min-width:0}
+html,body{min-height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,"SF Arabic","SF Pro Text","IBM Plex Sans Arabic",system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums;font-family:-apple-system,"SF Pro Display",system-ui,sans-serif}
+.top{position:sticky;top:0;z-index:5;background:rgba(245,245,247,.78);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid #d2d2d780}
+.topin{max-width:1180px;margin:0 auto;padding:12px max(4vw,16px);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.top h1{margin:0;font-size:22px;font-weight:700;flex:1}
+.trial{font-size:12px;color:var(--soft)}
+.seg{display:inline-flex;background:#e3e3e8;border-radius:10px;padding:2px}
+.seg button{border:0;background:transparent;font:inherit;font-size:15px;color:var(--ink);padding:6px 14px;border-radius:8px;cursor:pointer;min-height:34px}
+.seg button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
+main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
+.hero{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.hero .k{color:var(--soft);font-size:15px}
+.hero .big{font-size:clamp(44px,8vw,64px);font-weight:700;line-height:1.05;letter-spacing:-.02em}
+.hero .big small{font-size:22px;font-weight:500;color:var(--soft);letter-spacing:0}
+.mix{display:flex;gap:8px;flex-wrap:wrap}
+.mix span{background:var(--card);border-radius:12px;padding:8px 12px;font-size:14px;color:var(--soft);box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.mix b{color:var(--ink);font-weight:600;margin-inline-start:4px}
+.days{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;margin-bottom:12px;scroll-snap-type:x proximity;scrollbar-width:none}
+.days::-webkit-scrollbar{display:none}
+.dy{flex:none;scroll-snap-align:start;border:0;background:var(--card);border-radius:14px;padding:8px 12px;min-width:76px;font:inherit;color:var(--ink);cursor:pointer;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.dy small{display:block;font-size:12px;color:var(--soft)}
+.dy b{display:block;font-size:20px;font-weight:600;line-height:1.2}
+.dy i{display:block;font-style:normal;font-size:12px;color:var(--soft)}
+.dy.off{opacity:.45;cursor:default;box-shadow:none;background:transparent}
+.dy.on{background:var(--blue);color:#fff}.dy.on small,.dy.on i{color:#ffffffcc}
+.dy.pick{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--blue)}
+.dy.pick input{position:absolute;opacity:0;pointer-events:none;width:1px}
+.f input[type=date]{direction:ltr;text-align:right}
+.grid{display:grid;grid-template-columns:400px minmax(0,1fr);gap:20px;align-items:start}
+.card{background:var(--card);border-radius:18px;box-shadow:0 1px 2px rgba(0,0,0,.04),0 6px 24px rgba(0,0,0,.04)}
+.cardh{display:flex;align-items:center;justify-content:space-between;padding:16px 18px 6px}
+.cardh h2{margin:0;font-size:19px;font-weight:700}
+.form{padding:6px 18px 18px}
+.f{padding:10px 0;border-bottom:1px solid var(--line)}
+.f:last-of-type{border-bottom:0}
+.f label{display:block;font-size:13px;color:var(--soft);margin-bottom:6px}
+.f input{width:100%;border:0;background:var(--fill);border-radius:10px;padding:11px 12px;font:inherit;font-size:17px;color:var(--ink);outline:none}
+.f input:focus{box-shadow:0 0 0 3px #0071e333;background:#fff}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{border:0;background:var(--fill);color:var(--ink);font:inherit;font-size:15px;padding:8px 14px;border-radius:999px;cursor:pointer;min-height:38px}
+.pill.on{background:var(--blue);color:#fff}
+.money{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.money input{width:110px;flex:none;text-align:center}
+.btn{width:100%;border:0;border-radius:12px;background:var(--blue);color:#fff;font:inherit;font-weight:600;font-size:17px;padding:13px;cursor:pointer;margin-top:12px}
+.btn:active{opacity:.85}
+.btn.sec{background:var(--fill);color:var(--blue);font-weight:500}
+.hint{font-size:13px;color:var(--soft);margin-top:8px;text-align:center}
+.known{font-size:13px;color:#1a7f37;margin-top:6px}
+.search{margin:0 18px 8px;display:flex;gap:8px}
+.search input{flex:1;border:0;background:var(--fill);border-radius:10px;padding:9px 12px;font:inherit;font-size:16px;outline:none}
+.list{padding:0 8px 8px}
+.row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 10px;border-radius:12px}
+.row+.row{border-top:1px solid var(--line)}
+.turn{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:600;font-size:17px;background:var(--fill);color:var(--soft)}
+.turn.ok{background:#34c75922;color:#1a7f37}
+.turn.in{background:#0071e31a;color:var(--blue)}
+.nm{font-weight:600}
+.meta{font-size:14px;color:var(--soft);display:flex;gap:6px 10px;flex-wrap:wrap}
+.meta .paid{color:var(--ink)}
+.acts{display:flex;gap:6px;align-items:center}
+.go{border:0;border-radius:999px;background:var(--green);color:#fff;font:inherit;font-weight:600;font-size:15px;padding:8px 16px;cursor:pointer;min-height:38px}
+.ed{border:0;border-radius:999px;background:var(--fill);color:var(--blue);font:inherit;font-size:15px;padding:8px 14px;cursor:pointer;min-height:38px}
+.state{font-size:14px;color:var(--soft);padding:0 6px;white-space:nowrap}
+.state.ok{color:#1a7f37}.state.in{color:var(--blue)}
+.ai{background:#af52de1a;color:#8e44ad;border-radius:999px;padding:0 8px;font-size:13px}
+.wa{border:0;border-radius:999px;background:#25d36622;color:#128c3e;font:inherit;font-size:14px;padding:8px 12px;cursor:pointer;min-height:38px;text-decoration:none;white-space:nowrap}
+.wa.done{background:var(--fill);color:var(--soft)}
+.sent{font-size:13px;color:var(--soft);white-space:nowrap}
+.empty{padding:30px;text-align:center;color:var(--soft)}
+.sum{display:flex;justify-content:space-between;padding:14px 18px;border-top:1px solid var(--line);font-size:15px;color:var(--soft)}
+.sum b{color:var(--ink)}
+/* sheet */
+.veil{position:fixed;inset:0;background:rgba(0,0,0,.28);display:none;z-index:20;align-items:center;justify-content:center;padding:16px}
+.veil.on{display:flex;animation:fade .2s}
+.sheet{width:min(440px,100%);max-height:92vh;overflow:auto;animation:up .25s ease}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(29,29,31,.92);color:#fff;padding:10px 18px;border-radius:999px;font-size:15px;z-index:30;opacity:0;transition:opacity .25s;pointer-events:none}
+.toast.on{opacity:1}
+.chatsoon{padding:60px 20px;text-align:center;color:var(--soft)}
+.chatsoon b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+@keyframes fade{from{opacity:0}}
+@keyframes up{from{transform:translateY(24px);opacity:0}}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+@media(max-width:600px){.veil{align-items:flex-end;padding:0}.sheet{border-radius:18px 18px 0 0}.row{grid-template-columns:40px minmax(0,1fr)}.acts{grid-column:1/-1;justify-content:flex-end}}
+@media(prefers-reduced-motion:reduce){.veil.on,.sheet{animation:none}}
+.login{max-width:380px;margin:12vh auto;padding:26px}
+.login h2{margin:0 0 4px;font-size:24px}.login p{margin:0 0 16px;color:var(--soft);font-size:15px}
+.err{color:var(--red);font-size:14px;min-height:20px;margin-top:8px}
+.who{font-size:13px;color:var(--soft);background:transparent;border:0;font:inherit;cursor:pointer}
+.urg{background:#ff9f0a22;color:#b25e00;border-radius:999px;padding:0 8px;font-size:13px}
+.off-net{position:fixed;top:0;left:0;right:0;background:var(--orange);color:#fff;text-align:center;font-size:14px;padding:4px;z-index:40;display:none}
+</style>
+</head>
+<body>
+<div class="off-net" id="offnet">مفيش إنترنت — التعديلات مش هتتحفظ لحد ما يرجع</div>
+<section class="card login" id="login" hidden>
+  <h2>الاستقبال</h2><p>عيادة د. محمد صلاح</p>
+  <form class="form" id="loginf" style="padding:0">
+    <div class="f"><label>الإيميل</label><input name="email" type="email" dir="ltr" autocomplete="username" required></div>
+    <div class="f"><label>الباسورد</label><input name="pass" type="password" dir="ltr" autocomplete="current-password" required></div>
+    <button class="btn" type="submit">دخول</button><div class="err" id="lerr"></div>
+  </form>
+</section>
+<div id="app" hidden>
+<div class="top"><div class="topin">
+  <h1>الاستقبال</h1>
+  <div class="seg" id="tabs"><button class="on" data-t="book">الحجوزات</button><button data-t="chk">الاطمئنان <span class="num" id="chkn"></span></button></div>
+  <button class="who" id="who" title="خروج"></button>
+</div></div>
+
+<main id="v-book">
+  <nav class="days" id="days" aria-label="الأيام"></nav>
+  <div class="hero">
+    <div>
+      <div class="k" id="dayname"></div>
+      <div class="big num"><span id="total">0</span> <small id="totlbl">حجز النهارده</small></div>
+    </div>
+    <div class="mix" id="mix"></div>
+  </div>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="fh">
+      <div class="cardh"><h2 id="fh">حجز جديد</h2></div>
+      <form class="form" id="newf"></form>
+    </section>
+
+    <section class="card" aria-labelledby="lh">
+      <div class="cardh"><h2 id="lh">قايمة اليوم</h2><div class="seg" id="flt"><button class="on" data-f="all">الكل</button><button data-f="wait">لسه</button><button data-f="here">حضرت</button></div></div>
+      <div class="search"><input id="q" placeholder="دوّري بالاسم أو الرقم" aria-label="بحث"></div>
+      <div class="list" id="list"></div>
+      <div class="sum"><span>حضر <b class="num" id="came">0</b> من <b class="num" id="tot2">0</b></span><span>اتدفع <b class="num" id="cash">0</b> جنيه</span></div>
+    </section>
+  </div>
+</main>
+
+<main id="v-chk" hidden>
+  <div class="hero"><div><div class="k">رسايل الصبح — للي حضروا امبارح</div><div class="big num"><span id="chkleft">0</span> <small>لسه متبعتتش</small></div></div></div>
+  <section class="card"><div class="cardh"><h2>الاطمئنان</h2><span class="sent" id="chkdone"></span></div>
+    <div class="list" id="chklist"></div>
+    <div class="sum"><span>الرسالة بتفتح واتساب بتاعك وهي مكتوبة جاهزة</span><span>بتفضل هنا <b>3 أيام</b> لو متبعتتش</span></div>
+  </section>
+</main>
+
+
+<div class="veil" id="veil"><section class="card sheet" role="dialog" aria-labelledby="eh">
+  <div class="cardh"><h2 id="eh">تعديل الحجز</h2><button class="ed" id="close">إلغاء</button></div>
+  <form class="form" id="editf"></form>
+</section></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
