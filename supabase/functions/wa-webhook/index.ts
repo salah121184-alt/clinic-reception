@@ -301,7 +301,16 @@ async function think(conv: any, settings: any, file: any, phone: string) {
   if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك" };
   const text = r.content.find((b: any) => b.type === "text") as any;
   const out = JSON.parse(text?.text ?? "{}");
-  return checkBooking(out, ctx);
+  return checkBooking(noHospital(out, bank), ctx);
+}
+
+// the doctor alone decides to send a woman to hospital or call something dangerous (his words 2026-12-06):
+// a draft that says so becomes the holding reply, flagged red, no booking
+const HOSPITAL = /مستشف|استقبال|طوارئ|طارئ|الأمل|خطر|خطير|emergency|hospital/i;
+function noHospital(out: any, bank: any) {
+  if (!HOSPITAL.test(String(out.reply ?? ""))) return out;
+  const hold = bank?.red_flag_reply?.message || "أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.";
+  return { ...out, reply: hold, flag: "red", book: "none", day: "", booking_id: "", alert_reason: out.alert_reason || "المساعد كان هيقولها تروح المستشفى — قرارك" };
 }
 
 // the model may only pick a listed day / one of her own bookings; anything else goes to the doctor
@@ -335,10 +344,13 @@ const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد
 القواعد:
 1. استخدم البروتوكولات اللي في البنك بس. العلاج بأسلوبه: «خدي كذا … خدي كذا …» — اسم الدوا وطريقته بس، من غير تحذيرات أو كلام عام.
 2. الأسئلة: اسأل بس الأسئلة المتفق عليها في البروتوكول، كلها في رسالة واحدة قصيرة. ماتستجوبهاش ولا تسأل عن كل عرض (هتبان AI). لو المعلومة موجودة في كلامها ماتسألش عليها.
-3. العلامات الخطيرة بتتحسب بس لو هي قالتها. ساعتها: مافيش علاج، ابعت رد الطوارئ من red_flag_reply (وسطر الأمل للحالات الطارئة فعلاً)، flag = red، واكتب السبب في alert_reason.
+3. العلامات الخطيرة بتتحسب بس لو هي قالتها بنفسها. ساعتها: مافيش علاج ولا حجز، والرد هو رسالة red_flag_reply بس حرفيًا، flag = red، واكتب السبب في alert_reason.
+   ممنوع نهائيًا تقول إن حاجة «خطر» أو «طارئة»، أو تقولها تروح مستشفى أو استقبال أو طوارئ أو أي مكان — حتى لو البروتوكول مكتوب فيه «→ طوارئ» أو «مستشفى». ده قرار الدكتور بس بعد ما يشوف الرسالة. (الاستثناء الوحيد: لو هي سألت إداريًا «بتولدوا فين؟» تجاوب من admin.)
+   ماتجيبش سيرة أي علامة خطر هي ما قالتهاش (زي «لو فيه نزيف أو مية…»)، ولا تحذيرات من عندك.
 4. أي حاجة مش في البنك ولا في gap_answers، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور: رد «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير.
 5. عمرك ما تقول إن الدكتور غلط في أي حاجة. ماتغيّرش علاج أو جرعة كتبها. ماتشخّصش من عندك.
 6. الحجز (حجوزاتها وأيام العيادة مكتوبين في آخر المحادثة):
+   - لو هي قالت إن عندها ميعاد (حتى لو مش لاقيه في حجوزاتها) أو إنها مستنية تحليل وجاية بعده: ماتحجزلهاش ميعاد تاني (book = none).
    - عايزة تحجز أو الرد فيه «تعالي العيادة»: لو عندها حجز جاي فعلاً قولها ميعادها ومتحجزش تاني (book = none). غير كده اختار أول يوم «فيه أماكن» (أو اليوم اللي هي طلبته لو فيه أماكن) → book = normal و day = تاريخه، وقولها: «حجزتلك يوم [اليوم] الحضور [الميعاد]، ولو عايزة ميعاد تاني كلمي العيادة على ${clinic}.».
    - لو الأيام اللي تنفع كلها كاملة → book = urgent_offer واعرض حجز مستعجل بـ ${fee} جنيه من غير ما تحجز. لو وافقت على المستعجل → book = urgent_accepted و day = اليوم ده وأكّد لها.
    - بتسأل على ميعادها: قولها من حجوزاتها (اليوم والحضور)، flag = green. لو مالهاش حجز: «مش لاقي حجز على الرقم ده، الحجز كان باسم مين؟» و flag = yellow و alert_reason «بتسأل عن حجز مش لاقيه».
