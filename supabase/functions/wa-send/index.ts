@@ -69,10 +69,18 @@ Deno.serve(async (req) => {
     const kind = book === "normal" || book === "urgent_accepted" ? "book" : book === "move" ? "move" : book === "cancel" ? "cancel" : null;
     if (kind && (kind === "cancel" ? bid : slot?.day) && (kind === "book" || bid)) {
       const local = "0" + conv.phone.replace(/^20/, "");
-      await admin.from("booking_requests").insert({
-        kind, conversation_id: conv.id, phone: local, name: conv.name || null, patient_id: conv.patient_id ?? null,
-        booking_id: kind === "book" ? null : bid, day: kind === "cancel" ? null : slot.day, urgent: book === "urgent_accepted",
-      });
+      const home = (await admin.from("settings").select("value").eq("key", "bookings_home").maybeSingle()).data?.value;
+      if (home === "reception") {
+        // straight into the secretary app: she sees it at once (purple «حجز المساعد»)
+        if (kind === "book") await admin.from("bookings").insert({ day: slot.day, name: conv.name || local, phone: local, type: "متابعه", src: "", booked_by: "المساعد", urgent: book === "urgent_accepted", conf_sent: true, patient_id: conv.patient_id ?? null });
+        else if (kind === "move") await admin.from("bookings").update({ day: slot.day, status: "wait", turn: 0, no_show: false, remind_sent: false }).eq("id", Number(bid));
+        else await admin.from("bookings").update({ deleted_at: new Date().toISOString() }).eq("id", Number(bid));
+      } else {
+        await admin.from("booking_requests").insert({
+          kind, conversation_id: conv.id, phone: local, name: conv.name || null, patient_id: conv.patient_id ?? null,
+          booking_id: kind === "book" ? null : bid, day: kind === "cancel" ? null : slot.day, urgent: book === "urgent_accepted",
+        });
+      }
     }
     return reply({ ok: true });
   } catch (e) {

@@ -182,6 +182,14 @@ function cairoNow() {
 const toMin = (t: string, pm: string) => { const [h, mm] = t.split(":").map(Number); return ((pm.includes("مساء") || pm.includes("ظهر")) && h < 12 ? h + 12 : h) * 60 + (mm || 0); };
 const AR_DAYS = ["الأحد", "الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت"];
 
+/** 01xxxxxxxxx from however the number was typed. */
+const localPhone = (p: unknown) => {
+  let d = String(p ?? "").replace(/\D/g, "");
+  if (d.startsWith("0020")) d = d.slice(4); else if (d.startsWith("20") && d.length === 12) d = d.slice(2);
+  if (d.length === 10 && d.startsWith("1")) d = "0" + d;
+  return d;
+};
+
 const dayInfo = (day: string, cfg: any) => {
   const d = new Date(day + "T12:00:00Z");
   return { day, label: `${AR_DAYS[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`, arrive: `${cfg.arrive} ${cfg.pm}` };
@@ -196,10 +204,18 @@ async function bookingContext(settings: any, conv: any, phone: string, file: any
   const end = new Date(base); end.setUTCDate(end.getUTCDate() + 21);
   const until = end.toISOString().slice(0, 10);
 
-  const [{ data: rows }, { data: reqs }] = await Promise.all([
-    db.from("cd_bookings").select("id,day,phone,patient_id,arrived,seen").gte("day", now.date).lte("day", until),
-    db.from("booking_requests").select("*").eq("status", "pending"),
-  ]);
+  // after the switch the secretary app's own list is the real one; before it, Clinic Desk's copy + pending requests
+  const live = settings.bookings_home === "reception";
+  const [{ data: rows }, { data: reqs }] = live
+    ? await Promise.all([
+      db.from("bookings").select("id,day,phone,patient_id,status,no_show").gte("day", now.date).lte("day", until).is("deleted_at", null)
+        .then((r: any) => ({ data: (r.data ?? []).filter((b: any) => !b.no_show).map((b: any) => ({ id: String(b.id), day: b.day, phone: localPhone(b.phone), patient_id: b.patient_id, seen: b.status === "done" })) })),
+      Promise.resolve({ data: [] as any[] }),
+    ])
+    : await Promise.all([
+      db.from("cd_bookings").select("id,day,phone,patient_id,arrived,seen").gte("day", now.date).lte("day", until),
+      db.from("booking_requests").select("*").eq("status", "pending"),
+    ]);
   const count: Record<string, number> = {};
   for (const r of rows ?? []) count[r.day] = (count[r.day] ?? 0) + 1;
   for (const q of reqs ?? []) if (q.day && q.kind !== "cancel") count[q.day] = (count[q.day] ?? 0) + 1;
@@ -229,7 +245,7 @@ async function bookingContext(settings: any, conv: any, phone: string, file: any
     open.push({ ...dayInfo(day, cfg), full: cap > 0 && (count[day] ?? 0) >= cap });
   }
   const at = settings.cd_sync?.at ? Date.parse(settings.cd_sync.at) : 0;
-  const fresh = Date.now() - at < 36 * 3600e3;
+  const fresh = live || Date.now() - at < 36 * 3600e3;
   return { hers: herList, open, fresh };
 }
 
