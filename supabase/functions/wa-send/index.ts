@@ -57,8 +57,10 @@ Deno.serve(async (req) => {
       return reply({ error: "180 rejected the message", detail: res }, 502);
     }
 
-    if (msg && !voice) await admin.from("messages").update({ status: "sent", body: text, meta: { ...msg.meta, edited: text !== msg.body } }).eq("id", msg.id);
-    else await admin.from("messages").insert({ conversation_id: conv.id, dir: "out", body: voice ? "🎤" : text, media_url: voice, status: "sent", meta: { by: "doctor", ...(voice ? { kind: "voice" } : {}) } });
+    // WhatsApp's id for this message, so a later "failed" report from 180 can find it
+    const wa_id = (JSON.stringify(res).match(/wamid\.[A-Za-z0-9_=\-+\/]+/) ?? [null])[0];
+    if (msg && !voice) await admin.from("messages").update({ status: "sent", body: text, wa_id, meta: { ...msg.meta, edited: text !== msg.body, wa180: res } }).eq("id", msg.id);
+    else await admin.from("messages").insert({ conversation_id: conv.id, dir: "out", body: voice ? "🎤" : text, media_url: voice, status: "sent", wa_id, meta: { by: "doctor", wa180: res, ...(voice ? { kind: "voice" } : {}) } });
     await admin.from("conversations").update({ last_at: new Date().toISOString(), last_body: voice ? "🎤 Voice note" : text.slice(0, 120), unread: 0 }).eq("id", conv.id);
 
     // booking the assistant proposed → into the secretary's list, signed «المساعد»

@@ -22,7 +22,19 @@ Deno.serve(async (req) => {
   let p: any;
   try { p = await req.json(); } catch { return ok({ ignored: "not json" }); }
   const m = p?.message, c = p?.contact;
-  // status updates (delivered/read) and our own outgoing messages carry no new incoming body
+  // delivery report for something we sent → log it; a refusal marks our message failed and tells the doctor
+  if (m?.status || m?.is_new_message === false) {
+    const wa = m.whatsapp_message_id ?? m.wamid ?? null, st = String(m.status ?? "").toLowerCase();
+    await db.from("wa_events").insert({ wa_id: wa, status: st || null, payload: p });
+    if (wa && /fail|error|reject/.test(st)) {
+      const { data: out } = await db.from("messages").select("id,meta,conversation_id").eq("wa_id", wa).maybeSingle();
+      if (out) {
+        await db.from("messages").update({ status: "failed", meta: { ...out.meta, wa_error: m.error ?? m.errors ?? st } }).eq("id", out.id);
+        await pushAll(db, { title: "⚠️ Not delivered", body: "WhatsApp refused your last message — open to see", url: `./doctor.html?c=${out.conversation_id}`, tag: `fail-${out.id}` });
+      }
+    }
+    return ok({ logged: st || "status" });
+  }
   if (!m || !c?.phone_number || m.is_new_message === false || m.status) return ok({ ignored: "not an incoming message" });
   let body: string = (m.body ?? "").toString().trim();
   const media = m.media?.link ? m.media : null;

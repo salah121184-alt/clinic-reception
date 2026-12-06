@@ -170,41 +170,50 @@ async function openChat(id, quiet) {
   window.scrollTo(0, document.body.scrollHeight);
 }
 
-// ---------- voice notes: record → listen → send (WhatsApp takes mp4/AAC or ogg/opus; iPhone records mp4) ----------
-let rec = null;
+// ---------- voice notes: record → listen → send as MP3 (WhatsApp rejects iPhone's own m4a recordings) ----------
+let rec = null, lameP = null;
+const loadLame = () => lameP ??= new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/lame.min.js'; s.onload = ok; s.onerror = no; document.head.append(s) });
+function toMp3(parts, rate) {
+  const n = parts.reduce((a, p) => a + p.length, 0), pcm = new Int16Array(n);
+  let i = 0; for (const p of parts) for (const v of p) pcm[i++] = Math.max(-1, Math.min(1, v)) * 0x7fff;
+  const enc = new lamejs.Mp3Encoder(1, rate, 64), out = [];
+  for (let k = 0; k < n; k += 1152) { const b = enc.encodeBuffer(pcm.subarray(k, k + 1152)); if (b.length) out.push(new Uint8Array(b)) }
+  const e = enc.flush(); if (e.length) out.push(new Uint8Array(e));
+  return new Blob(out, { type: 'audio/mpeg' });
+}
 function wireVoice(id) {
   const btn = $('#vrec'), stat = $('#vstat');
-  const type = ['audio/mp4', 'audio/ogg;codecs=opus'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
-  if (!type) { btn.disabled = true; btn.title = 'This browser cannot record a WhatsApp voice note — use your iPhone'; return }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !navigator.mediaDevices?.getUserMedia) { btn.disabled = true; btn.title = 'This browser cannot record'; return }
   btn.onclick = async () => {
-    if (rec?.state === 'recording') return rec.stop();
+    if (rec) return rec.stop();
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }) } catch { return sheet('Microphone is blocked. Allow it in Settings → Safari (or the app) → Microphone.') }
-    const chunks = [], t0 = Date.now();
-    rec = new MediaRecorder(stream, { mimeType: type });
-    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    loadLame().catch(() => {});
+    const ctx = new AC(), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1), parts = [], t0 = Date.now();
+    node.onaudioprocess = e => parts.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(node); node.connect(ctx.destination);
     const tick = setInterval(() => { stat.textContent = `● Recording ${Math.floor((Date.now() - t0) / 1000)}s`; }, 250);
     btn.textContent = '■ Stop'; btn.classList.add('rec');
-    rec.onstop = () => {
-      clearInterval(tick); stream.getTracks().forEach(t => t.stop());
+    rec = { stop: async () => {
+      rec = null; clearInterval(tick); node.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop());
+      const rate = ctx.sampleRate; ctx.close();
       btn.textContent = '🎤 Voice'; btn.classList.remove('rec'); stat.textContent = '';
-      const blob = new Blob(chunks, { type: type.split(';')[0] });
-      if (blob.size < 2000) return;
-      const url = URL.createObjectURL(blob);
+      if ((Date.now() - t0) < 800) return;
+      try { await loadLame() } catch { return alert('Could not load the recorder, check the internet and try again') }
+      const blob = toMp3(parts, rate), url = URL.createObjectURL(blob);
       sheet(`<b>Voice note · ${Math.round((Date.now() - t0) / 1000)}s</b><audio controls src="${url}" style="width:100%;margin:10px 0"></audio>
         <div class="acts"><button class="btn" id="vsend">Send voice note</button></div>`);
       $('#vsend').onclick = async e => {
         e.target.disabled = true; e.target.textContent = 'Sending…';
-        const ext = type.startsWith('audio/mp4') ? 'm4a' : 'ogg';
-        const path = `${crypto.randomUUID()}.${ext}`;
-        const up = await sb.storage.from('voice').upload(path, blob, { contentType: type.split(';')[0] });
+        const path = `${crypto.randomUUID()}.mp3`;
+        const up = await sb.storage.from('voice').upload(path, blob, { contentType: 'audio/mpeg' });
         if (up.error) { e.target.disabled = false; e.target.textContent = 'Send voice note'; return alert('Upload failed: ' + up.error.message) }
         const media_url = sb.storage.from('voice').getPublicUrl(path).data.publicUrl;
         if (await send({ conversation_id: id, media_url }, null)) { $('#sheet').hidden = true; await closeAlerts(id); openChat(id) }
         else { e.target.disabled = false; e.target.textContent = 'Send voice note' }
       };
-    };
-    rec.start();
+    } };
   };
 }
 
