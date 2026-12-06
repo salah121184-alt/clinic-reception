@@ -108,6 +108,21 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
 .who{font-size:13px;color:var(--soft);background:transparent;border:0;font:inherit;cursor:pointer}
 .pickb{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pickb .btn{font-size:20px;padding:18px 0}
 .urg{background:#ff9f0a22;color:#b25e00;border-radius:999px;padding:0 8px;font-size:13px}
+.cp{border:0;border-radius:999px;background:var(--fill);font:inherit;font-size:14px;padding:8px 10px;cursor:pointer;min-height:38px}
+.file{font-size:12px;font-weight:500;color:#1a7f37;background:#34c75922;border-radius:999px;padding:0 7px;vertical-align:2px}
+.row.gone .nm,.row.gone .meta{opacity:.5}.state.gone{color:var(--red)}
+.meta .note{color:var(--ink)}
+.cap{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--soft);margin-top:4px}
+.cap input{width:64px;border:0;background:var(--card);border-radius:8px;padding:5px 8px;font:inherit;font-size:15px;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.fullmsg{color:var(--red);font-size:14px;font-weight:600}
+.dy.fullday i{color:var(--red)}.dy.on.fullday i{color:#fff}
+.rem{padding:12px 10px;display:flex;flex-direction:column;gap:8px}.rem+.rem{border-top:1px solid var(--line)}
+.rem.sentrow{opacity:.6}
+.remh{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap}.remh .tag{font-size:13px;background:var(--fill);border-radius:999px;padding:1px 9px;color:var(--soft)}.remh .ph{font-size:14px;color:var(--soft)}
+.rem textarea{width:100%;border:0;background:var(--fill);border-radius:10px;padding:10px 12px;font:inherit;font-size:15px;line-height:1.6;resize:vertical;color:var(--ink)}
+.rem .acts{justify-content:flex-start;flex-wrap:wrap}
+.bookon{display:inline-flex;gap:6px;align-items:center}.bookon input{border:0;background:var(--fill);border-radius:10px;padding:7px 8px;font:inherit;font-size:14px;direction:ltr}
+.binb{background:none;border:0;color:var(--blue);font:inherit;font-size:14px;cursor:pointer}
 .off-net{position:fixed;top:0;left:0;right:0;background:var(--orange);color:#fff;text-align:center;font-size:14px;padding:4px;z-index:40;display:none}
 </style>
 </head>
@@ -138,7 +153,8 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
   <div class="hero">
     <div>
       <div class="k" id="dayname"></div>
-      <div class="big num"><span id="total">0</span> <small id="totlbl">حجز النهارده</small></div>
+      <div class="big num"><span id="total">0</span> <small id="cap"></small> <small id="totlbl">حجز النهارده</small></div>
+      <div class="cap" hidden><label for="capin">الحد في اليوم</label><input id="capin" class="num" inputmode="numeric" dir="ltr" placeholder="—"><span class="fullmsg" id="full" hidden>العدد اكتمل — ماتزوديش إلا لو مستعجل</span></div>
     </div>
     <div class="mix" id="mix"></div>
   </div>
@@ -153,7 +169,7 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
       <div class="cardh"><h2 id="lh">قايمة اليوم</h2><div class="seg" id="flt"><button class="on" data-f="all">الكل</button><button data-f="wait">لسه</button><button data-f="here">حضرت</button></div></div>
       <div class="search"><input id="q" placeholder="دوّري بالاسم أو الرقم" aria-label="بحث"></div>
       <div class="list" id="list"></div>
-      <div class="sum"><span>حضر <b class="num" id="came">0</b> من <b class="num" id="tot2">0</b></span><span>اتدفع <b class="num" id="cash">0</b> جنيه</span></div>
+      <div class="sum"><span>حضر <b class="num" id="came">0</b> من <b class="num" id="tot2">0</b></span><span>اتدفع <b class="num" id="cash">0</b> جنيه</span><button class="binb" id="bin" type="button">المحذوفات</button></div>
     </section>
   </div>
 </main>
@@ -174,6 +190,6 @@ main{max-width:1180px;margin:0 auto;padding:22px max(4vw,16px) 60px}
 </div>
 <div class="toast" id="toast"></div>
 
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
