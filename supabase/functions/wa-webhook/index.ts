@@ -1,6 +1,6 @@
 // 180 WhatsApp → this function → Claude drafts a reply → saved for the doctor.
 // Deploy with "Verify JWT" OFF (180 cannot send a Supabase token). It is protected by ?k=<webhook_key from public.app_secrets> instead.
-// Secrets (set by the doctor in Supabase → Edge Functions → Secrets): ANTHROPIC_API_KEY, WA180_TOKEN.
+// Secrets (set by the doctor in Supabase → Edge Functions → Secrets): ANTHROPIC_API_KEY, WA180_TOKEN, GROQ_API_KEY (voice notes → text, free tier).
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { pushAll } from "../_shared/push.ts";
@@ -24,7 +24,7 @@ Deno.serve(async (req) => {
   const m = p?.message, c = p?.contact;
   // status updates (delivered/read) and our own outgoing messages carry no new incoming body
   if (!m || !c?.phone_number || m.is_new_message === false || m.status) return ok({ ignored: "not an incoming message" });
-  const body: string = (m.body ?? "").toString().trim();
+  let body: string = (m.body ?? "").toString().trim();
   const media = m.media?.link ? m.media : null;
   if (!body && !media) return ok({ ignored: "empty" });
 
@@ -42,7 +42,15 @@ Deno.serve(async (req) => {
     conversation_id: conv.id, dir: "in", body: shown, media_url: media?.link ?? null, status: "received", wa_id: m.whatsapp_message_id ?? null,
   }).select("id").single();
   if (ins.error) return ok({ ignored: "duplicate" }); // same wa_id already stored
-  await db.from("conversations").update({ last_at: new Date().toISOString(), last_body: shown.slice(0, 120), unread: (conv.unread ?? 0) + 1, ...(name && !conv.name ? { name } : {}) }).eq("id", conv.id);
+
+  // her voice note → our own copy (so it always plays) + Arabic text (so the assistant can answer it)
+  let shownNow = shown;
+  if (media && isAudio(media)) {
+    const v = await voiceToText(media).catch((e) => ({ url: null, text: "", error: String(e?.message ?? e) }));
+    if (v.text) { body = v.text; shownNow = "🎤 " + v.text; }
+    await db.from("messages").update({ body: shownNow, media_url: v.url ?? media.link, meta: { kind: "voice", transcript: v.text || null, transcribe_error: (v as any).error ?? null } }).eq("id", ins.data.id);
+  }
+  await db.from("conversations").update({ last_at: new Date().toISOString(), last_body: shownNow.slice(0, 120), unread: (conv.unread ?? 0) + 1, ...(name && !conv.name ? { name } : {}) }).eq("id", conv.id);
 
   // her file from Clinic Desk: by phone first, then by the full name she sends
   const file = await matchFile(conv, phone, body);
@@ -50,7 +58,7 @@ Deno.serve(async (req) => {
   // assistant on?
   const settings = Object.fromEntries(((await db.from("settings").select("key,value")).data ?? []).map((s: any) => [s.key, s.value]));
   if (!settings.assistant?.on || !conv.ai_on) {
-    await pushAll(db, { title: `💬 ${conv.name || "0" + phone.replace(/^20/, "")}`, body: shown.slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    await pushAll(db, { title: `💬 ${conv.name || "0" + phone.replace(/^20/, "")}`, body: shownNow.slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
     return ok({ stored: true, ai: "off" });
   }
 
@@ -75,6 +83,36 @@ Deno.serve(async (req) => {
   }
   return ok({ stored: true });
 });
+
+// ---------- voice notes ----------
+function isAudio(media: any) {
+  return /audio|voice|ptt/i.test(String(media.type ?? "")) || /^audio\//i.test(String(media.mime_type ?? media.mimetype ?? ""));
+}
+async function voiceToText(media: any): Promise<{ url: string | null; text: string; error?: string }> {
+  // 180 gives a link to the file; try it plain, then with our 180 token
+  let r = await fetch(media.link);
+  if (!r.ok && Deno.env.get("WA180_TOKEN")) r = await fetch(media.link, { headers: { authorization: `Bearer ${Deno.env.get("WA180_TOKEN")}` } });
+  if (!r.ok) throw new Error(`audio download ${r.status}`);
+  const type = (r.headers.get("content-type") || media.mime_type || "audio/ogg").split(";")[0];
+  const buf = new Uint8Array(await r.arrayBuffer());
+  const ext = type.includes("mp4") || type.includes("m4a") ? "m4a" : type.includes("mpeg") ? "mp3" : type.includes("amr") ? "amr" : "ogg";
+  const path = `in/${crypto.randomUUID()}.${ext}`;
+  const up = await db.storage.from("voice").upload(path, buf, { contentType: type === "audio/amr" ? "audio/amr" : type });
+  const url = up.error ? null : db.storage.from("voice").getPublicUrl(path).data.publicUrl;
+
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) return { url, text: "", error: "GROQ_API_KEY not set" };
+  const fd = new FormData();
+  fd.append("file", new Blob([buf], { type }), `voice.${ext}`);
+  fd.append("model", "whisper-large-v3");
+  fd.append("language", "ar");
+  fd.append("response_format", "json");
+  fd.append("prompt", "رسالة صوتية بالعامية المصرية لعيادة نسا وتوليد وحقن مجهري.");
+  const t = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: fd });
+  const j = await t.json().catch(() => ({}));
+  if (!t.ok) return { url, text: "", error: `groq ${t.status}: ${JSON.stringify(j).slice(0, 200)}` };
+  return { url, text: String(j.text ?? "").trim() };
+}
 
 // ---------- her file ----------
 // Returns { patient, askName } — patient = the matched file (or null), askName = ask her for her full name in this reply.
