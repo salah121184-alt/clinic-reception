@@ -172,7 +172,7 @@ async function openChat(id, quiet) {
 
 // ---------- voice notes: record → listen → send as MP3 (WhatsApp rejects iPhone's own m4a recordings) ----------
 let rec = null, lameP = null;
-const loadLame = () => lameP ??= new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/lame.min.js'; s.onload = ok; s.onerror = no; document.head.append(s) });
+const loadLame = () => lameP ??= new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/lame.min.js?v=1'; s.onload = ok; s.onerror = no; document.head.append(s) });
 function toMp3(parts, rate) {
   const n = parts.reduce((a, p) => a + p.length, 0), pcm = new Int16Array(n);
   let i = 0; for (const p of parts) for (const v of p) pcm[i++] = Math.max(-1, Math.min(1, v)) * 0x7fff;
