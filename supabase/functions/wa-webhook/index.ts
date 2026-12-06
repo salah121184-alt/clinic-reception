@@ -257,7 +257,7 @@ const SCHEMA = {
   properties: {
     reply: { type: "string", description: "The WhatsApp reply to send her, Egyptian Arabic, short." },
     flag: { type: "string", enum: ["green", "yellow", "red"] },
-    protocol: { type: "string", description: "Protocol id used (e.g. cold), 'admin', 'doctor' or ''." },
+    protocol: { type: "string", description: "Where the reply comes from: a protocol id from the bank, gap_answers, from_chat, admin, booking (dates only), chat (hello / thanks only), unclear (asking her to explain), or doctor (not in the bank → holding reply)." },
     book: { type: "string", enum: ["none", "normal", "urgent_offer", "urgent_accepted", "move", "cancel"] },
     day: { type: "string", description: "YYYY-MM-DD from the listed clinic days for normal / urgent_accepted / move, else ''." },
     booking_id: { type: "string", description: "Her booking_id from the list for move / cancel, else ''." },
@@ -288,10 +288,13 @@ async function think(conv: any, settings: any, file: any, phone: string) {
   const openTxt = ctx.open.length ? "أيام العيادة الجاية: " + ctx.open.map((d) => `[day=${d.day}] ${d.label} الحضور ${d.arrive} (${d.full ? "كامل — مستعجل بس بـ " + urgentFee + " جنيه" : "فيه أماكن"})`).join(" ؛ ") + "." : "مفيش أيام عيادة متاحة الأسبوعين الجايين.";
   const situation = `اليوم ${today}. ${hersTxt} ${openTxt} اسمها على واتساب: ${conv.name || "مش معروف"}. ${fileNote(file)}`;
 
+  // the reply must name where it comes from; the list is the bank's own protocols + the fixed sources
+  const allowed = [...(bank.protocols ?? []).map((p: any) => String(p.id)), ...SOURCES];
+  const schema = { ...SCHEMA, properties: { ...SCHEMA.properties, protocol: { ...SCHEMA.properties.protocol, enum: allowed } } };
   const r = await claude.messages.create({
     model: MODEL,
     max_tokens: 4000,
-    output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+    output_config: { effort: "low", format: { type: "json_schema", schema } },
     system: [
       { type: "text", text: RULES(clinic, urgentFee) },
       { type: "text", text: "بنك البروتوكولات والردود اللي الدكتور وافق عليها (JSON):\n" + JSON.stringify(bank), cache_control: { type: "ephemeral" } },
@@ -301,7 +304,16 @@ async function think(conv: any, settings: any, file: any, phone: string) {
   if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك" };
   const text = r.content.find((b: any) => b.type === "text") as any;
   const out = JSON.parse(text?.text ?? "{}");
-  return checkBooking(noHospital(out, bank), ctx);
+  return checkBooking(noHospital(bankOnly(out, bank, allowed), bank), ctx);
+}
+
+// only answers from the bank go to her; anything else waits for the doctor (his words 2026-12-06)
+const SOURCES = ["gap_answers", "from_chat", "admin", "booking", "chat", "unclear", "doctor"];
+function bankOnly(out: any, bank: any, allowed: string[]) {
+  const src = String(out.protocol ?? "");
+  if (src !== "doctor" && allowed.includes(src)) return out;
+  const hold = bank?.red_flag_reply?.message || "أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.";
+  return { ...out, reply: hold, protocol: "doctor", flag: out.flag === "red" ? "red" : "yellow", book: "none", day: "", booking_id: "", alert_reason: out.alert_reason || "سؤال مش في البنك — محتاج ردك" };
 }
 
 // the doctor alone decides to send a woman to hospital or call something dangerous (his words 2026-12-06):
@@ -347,7 +359,8 @@ const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد
 3. العلامات الخطيرة بتتحسب بس لو هي قالتها بنفسها. ساعتها: مافيش علاج ولا حجز، والرد هو رسالة red_flag_reply بس حرفيًا، flag = red، واكتب السبب في alert_reason.
    ممنوع نهائيًا تقول إن حاجة «خطر» أو «طارئة»، أو تقولها تروح مستشفى أو استقبال أو طوارئ أو أي مكان — حتى لو البروتوكول مكتوب فيه «→ طوارئ» أو «مستشفى». ده قرار الدكتور بس بعد ما يشوف الرسالة. (الاستثناء الوحيد: لو هي سألت إداريًا «بتولدوا فين؟» تجاوب من admin.)
    ماتجيبش سيرة أي علامة خطر هي ما قالتهاش (زي «لو فيه نزيف أو مية…»)، ولا تحذيرات من عندك.
-4. أي حاجة مش في البنك ولا في gap_answers، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور: رد «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير.
+4. أي سؤال طبي مش موجود بالظبط في بروتوكول أو gap_answers أو from_chat، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور: ماتجاوبش من عندك خالص (ولا نصيحة ولا «تعالي العيادة» ولا حجز)؛ protocol = doctor والرد «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير. لو مش متأكد إن الإجابة في البنك → doctor.
+   protocol لازم يكون المصدر اللي الرد جاي منه فعلًا: id البروتوكول، أو gap_answers / from_chat / admin، أو booking (مواعيد بس)، أو chat (سلام وشكر بس)، أو unclear (بتسألها توضّح).
 5. عمرك ما تقول إن الدكتور غلط في أي حاجة. ماتغيّرش علاج أو جرعة كتبها. ماتشخّصش من عندك.
 6. الحجز (حجوزاتها وأيام العيادة مكتوبين في آخر المحادثة):
    - لو هي قالت إن عندها ميعاد (حتى لو مش لاقيه في حجوزاتها) أو إنها مستنية تحليل وجاية بعده: ماتحجزلهاش ميعاد تاني (book = none).
