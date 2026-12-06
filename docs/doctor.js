@@ -51,6 +51,8 @@ let t; function live() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, again).subscribe();
 }
 const conv = id => CONV.find(c => c.id === id) || {};
+// her name from her Clinic Desk file when the number matches; else her WhatsApp name; else the number
+const nameOf = c => { const p = c.patient_id && PAT[c.patient_id]; return (p && (p.name_ar || p.name)) || c.name || local(c.phone) || 'No name' };
 
 async function send(payload, btn) {
   btn && (btn.disabled = true);
@@ -118,7 +120,7 @@ async function renderNeed() {
     const hers = (ins || []).filter(x => x.conversation_id === d.conversation_id && x.created_at <= d.created_at).slice(0, Math.min(8, g.length + 2)).reverse();
     const al = ALERTS.find(a => a.conversation_id === d.conversation_id);
     return `<div class="card" data-d="${d.id}">
-      <div class="head"><span class="nm">${esc(c.name || 'No name')}</span><span class="ph num">${esc(local(c.phone))}</span>
+      <div class="head"><span class="nm">${esc(nameOf(c))}</span><span class="ph num">${esc(local(c.phone))}</span>
         <span class="chip ${flag || 'green'}">${FLAG[flag] || ''}</span>${g.length > 1 ? `<span class="chip p">${g.length} messages</span>` : ''}${d.protocol ? `<span class="chip p">${esc(d.protocol)}</span>` : ''}
         ${m.book && m.book !== 'none' ? `<span class="chip book">${BOOK[m.book]}${m.slot ? ' · ' + esc(m.slot.label) : ''}</span>` : ''}
         <span class="ph" style="margin-inline-start:auto">${when(d.created_at)}</span></div>
@@ -130,7 +132,7 @@ async function renderNeed() {
     </div>`;
   }).join('') + lone.map(a => {
     const c = conv(a.conversation_id);
-    return `<div class="card alert" data-al="${a.id}"><div><span class="chip ${a.level}">${a.level === 'red' ? 'Urgent' : 'Alert'}</span> <span class="nm">${esc(c.name || local(c.phone))}</span><div class="ph" dir="auto">${esc(a.reason)}</div></div>
+    return `<div class="card alert" data-al="${a.id}"><div><span class="chip ${a.level}">${a.level === 'red' ? 'Urgent' : 'Alert'}</span> <span class="nm">${esc(nameOf(c))}</span><div class="ph" dir="auto">${esc(a.reason)}</div></div>
       <div class="acts" style="margin:0"><button class="btn ghost" data-a="chat">Open</button><button class="btn ghost" data-a="done">Done</button></div></div>`;
   }).join('');
   wireFiles(v);
@@ -153,7 +155,7 @@ async function closeAlerts(cid) { await sb.from('alerts').update({ done: true })
 function renderList() {
   const v = $('#v-chats');
   if (!CONV.length) { v.innerHTML = '<div class="empty">No chats yet on the assistant number</div>'; return }
-  v.innerHTML = `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${esc(c.name || local(c.phone))}</div><div class="s" dir="auto">${esc(c.last_body)}</div></div>
+  v.innerHTML = `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${esc(nameOf(c))}</div><div class="s" dir="auto">${esc(c.last_body)}</div></div>
     ${c.ai_on ? '' : '<span class="chip p">Assistant off</span>'}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="ph">${when(c.last_at)}</span></button>`).join('')}</div>`;
   $$('#v-chats [data-c]').forEach(b => b.onclick = () => openChat(+b.dataset.c));
 }
@@ -163,7 +165,7 @@ async function openChat(id, quiet) {
   const { data: ms } = await sb.from('messages').select('*').eq('conversation_id', id).order('created_at').limit(300);
   if (!quiet && c.unread) sb.from('conversations').update({ unread: 0 }).eq('id', id);
   const keep = v.querySelector('#rbox')?.value || '';
-  v.innerHTML = `<div class="card"><div class="head"><button class="link" id="back">← Back</button><span class="nm">${esc(c.name || 'No name')}</span><span class="ph num">${esc(local(c.phone))}</span>
+  v.innerHTML = `<div class="card"><div class="head"><button class="link" id="back">← Back</button><span class="nm">${esc(nameOf(c))}</span><span class="ph num">${esc(local(c.phone))}</span>
       <label class="sw" style="margin-inline-start:auto"><input type="checkbox" id="aiOne" ${c.ai_on ? 'checked' : ''}><i></i><span>Assistant in this chat</span></label></div>
     ${fileCard(c)}
     <div class="thread">${(ms || []).map(m => `<div class="b ${m.dir === 'in' ? 'in' : m.status === 'sent' ? 'out' : m.status}" dir="auto">${m.media_url && /^https:\/\//.test(m.media_url) && (m.meta?.kind === 'voice' || /audio|voice|\[audio\]|🎤/i.test(m.body)) ? `<audio controls preload="none" src="${esc(m.media_url)}"></audio>${m.meta?.transcript ? `<div class="tr">“${esc(m.meta.transcript)}”</div>` : m.dir === 'in' ? '<div class="tr ph">(no text — listen)</div>' : ''}` : esc(m.body)}<small>${when(m.created_at)}${m.status === 'draft' ? ' · draft waiting for you' : m.status === 'discarded' ? ' · not sent' : m.status === 'failed' ? ' · failed' : ''}</small></div>`).join('')}</div>
