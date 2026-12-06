@@ -93,7 +93,7 @@ function wireFiles(root) {
 
 // ---------- render ----------
 function render() {
-  const n = DRAFTS.length + ALERTS.filter(a => !DRAFTS.some(d => d.conversation_id === a.conversation_id)).length;
+  const n = new Set(DRAFTS.map(d => d.conversation_id)).size + ALERTS.filter(a => !DRAFTS.some(d => d.conversation_id === a.conversation_id)).length;
   $('#needn').hidden = !n; $('#needn').textContent = n;
   $('#master').checked = !!settings.assistant?.on;
   $('#mlbl').textContent = settings.assistant?.on ? 'Assistant on (drafts only)' : 'Assistant off';
@@ -108,16 +108,21 @@ async function renderNeed() {
   // her latest messages for each draft
   const ids = [...new Set(DRAFTS.map(d => d.conversation_id))];
   const { data: ins } = ids.length ? await sb.from('messages').select('conversation_id,body,created_at').in('conversation_id', ids).eq('dir', 'in').order('created_at', { ascending: false }).limit(60) : { data: [] };
-  v.innerHTML = DRAFTS.map(d => {
-    const c = conv(d.conversation_id), m = d.meta || {};
-    const hers = (ins || []).filter(x => x.conversation_id === d.conversation_id && x.created_at <= d.created_at).slice(0, 3).reverse();
+  // one card per chat: her newest draft, worst flag of the chat, older drafts counted (they go away when this one is sent/discarded)
+  const groups = ids.map(id => DRAFTS.filter(d => d.conversation_id === id));
+  const RANK = { red: 3, yellow: 2, green: 1 };
+  v.innerHTML = groups.map(g => {
+    const d = g[0], c = conv(d.conversation_id), m = d.meta || {};
+    const flag = g.reduce((f, x) => (RANK[x.flag] || 0) > (RANK[f] || 0) ? x.flag : f, d.flag);
+    const why = g.map(x => x.meta?.alert_reason).find(Boolean);
+    const hers = (ins || []).filter(x => x.conversation_id === d.conversation_id && x.created_at <= d.created_at).slice(0, Math.min(8, g.length + 2)).reverse();
     const al = ALERTS.find(a => a.conversation_id === d.conversation_id);
     return `<div class="card" data-d="${d.id}">
       <div class="head"><span class="nm">${esc(c.name || 'No name')}</span><span class="ph num">${esc(local(c.phone))}</span>
-        <span class="chip ${d.flag || 'green'}">${FLAG[d.flag] || ''}</span>${d.protocol ? `<span class="chip p">${esc(d.protocol)}</span>` : ''}
+        <span class="chip ${flag || 'green'}">${FLAG[flag] || ''}</span>${g.length > 1 ? `<span class="chip p">${g.length} messages</span>` : ''}${d.protocol ? `<span class="chip p">${esc(d.protocol)}</span>` : ''}
         ${m.book && m.book !== 'none' ? `<span class="chip book">${BOOK[m.book]}${m.slot ? ' · ' + esc(m.slot.label) : ''}</span>` : ''}
         <span class="ph" style="margin-inline-start:auto">${when(d.created_at)}</span></div>
-      ${al?.reason || m.alert_reason ? `<div class="lbl">Why: ${esc(al?.reason || m.alert_reason)}</div>` : ''}
+      ${al?.reason || why ? `<div class="lbl">Why: ${esc(al?.reason || why)}</div>` : ''}
       ${fileCard(c)}
       <div class="lbl">She wrote</div>${hers.map(h => `<div class="her" dir="auto">${esc(h.body)}</div>`).join('')}
       <div class="lbl">Suggested reply</div><textarea dir="auto">${esc(d.body)}</textarea>
@@ -131,8 +136,10 @@ async function renderNeed() {
   wireFiles(v);
   $$('#v-need [data-d]').forEach(card => {
     const d = DRAFTS.find(x => x.id == card.dataset.d);
-    card.querySelector('[data-a=send]').onclick = async e => { if (await send({ message_id: d.id, body: card.querySelector('textarea').value }, e.target)) { await closeAlerts(d.conversation_id); loadAll() } };
-    card.querySelector('[data-a=drop]').onclick = async () => { await sb.from('messages').update({ status: 'discarded' }).eq('id', d.id); loadAll() };
+    const older = DRAFTS.filter(x => x.conversation_id === d.conversation_id && x.id !== d.id).map(x => x.id);
+    const dropOlder = () => older.length ? sb.from('messages').update({ status: 'discarded' }).in('id', older) : null;
+    card.querySelector('[data-a=send]').onclick = async e => { if (await send({ message_id: d.id, body: card.querySelector('textarea').value }, e.target)) { await dropOlder(); await closeAlerts(d.conversation_id); loadAll() } };
+    card.querySelector('[data-a=drop]').onclick = async () => { await sb.from('messages').update({ status: 'discarded' }).eq('id', d.id); await dropOlder(); loadAll() };
     card.querySelector('[data-a=chat]').onclick = () => { tab = 'chats'; setTab(); openChat(d.conversation_id) };
   });
   $$('#v-need [data-al]').forEach(card => {
