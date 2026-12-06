@@ -63,11 +63,16 @@ Deno.serve(async (req) => {
     else await admin.from("messages").insert({ conversation_id: conv.id, dir: "out", body: voice ? "🎤" : text, media_url: voice, status: "sent", wa_id, meta: { by: "doctor", wa180: res, ...(voice ? { kind: "voice" } : {}) } });
     await admin.from("conversations").update({ last_at: new Date().toISOString(), last_body: voice ? "🎤 Voice note" : text.slice(0, 120), unread: 0 }).eq("id", conv.id);
 
-    // booking the assistant proposed → into the secretary's list, signed «المساعد»
-    const book = msg?.meta?.book, slot = msg?.meta?.slot;
-    if (slot?.day && (book === "normal" || book === "urgent_accepted")) {
+    // booking the assistant proposed → queued for Clinic Desk (the real booking list), which adds / moves /
+    // cancels it signed «المساعد» the next time the doctor's Clinic Desk page syncs
+    const book = msg?.meta?.book, slot = msg?.meta?.slot, bid = msg?.meta?.booking_id;
+    const kind = book === "normal" || book === "urgent_accepted" ? "book" : book === "move" ? "move" : book === "cancel" ? "cancel" : null;
+    if (kind && (kind === "cancel" ? bid : slot?.day) && (kind === "book" || bid)) {
       const local = "0" + conv.phone.replace(/^20/, "");
-      await admin.from("bookings").insert({ day: slot.day, name: conv.name || local, phone: local, type: "متابعه", src: "واتساب", booked_by: "المساعد", urgent: book === "urgent_accepted", conf_sent: true });
+      await admin.from("booking_requests").insert({
+        kind, conversation_id: conv.id, phone: local, name: conv.name || null, patient_id: conv.patient_id ?? null,
+        booking_id: kind === "book" ? null : bid, day: kind === "cancel" ? null : slot.day, urgent: book === "urgent_accepted",
+      });
     }
     return reply({ ok: true });
   } catch (e) {

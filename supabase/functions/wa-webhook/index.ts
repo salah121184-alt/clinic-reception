@@ -75,11 +75,11 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const draft = await think(conv, settings, file);
+    const draft = await think(conv, settings, file, phone);
     const flag = draft.flag;
     await db.from("messages").insert({
       conversation_id: conv.id, dir: "out", body: draft.reply, status: "draft", protocol: draft.protocol || null, flag,
-      meta: { book: draft.book, slot: draft.slot, alert_reason: draft.alert_reason, model: MODEL },
+      meta: { book: draft.book, slot: draft.slot ?? null, booking_id: draft.from?.id ?? null, from: draft.from ?? null, alert_reason: draft.alert_reason, model: MODEL },
     });
     if (flag === "red" || flag === "yellow" || draft.book === "urgent_accepted") {
       await db.from("alerts").insert({ conversation_id: conv.id, level: flag === "red" ? "red" : "yellow", reason: draft.alert_reason || (draft.book === "urgent_accepted" ? "وافقت على الحجز المستعجل" : "") });
@@ -182,37 +182,74 @@ function cairoNow() {
 const toMin = (t: string, pm: string) => { const [h, mm] = t.split(":").map(Number); return ((pm.includes("مساء") || pm.includes("ظهر")) && h < 12 ? h + 12 : h) * 60 + (mm || 0); };
 const AR_DAYS = ["الأحد", "الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت"];
 
-async function nextSlot(settings: any) {
+const dayInfo = (day: string, cfg: any) => {
+  const d = new Date(day + "T12:00:00Z");
+  return { day, label: `${AR_DAYS[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`, arrive: `${cfg.arrive} ${cfg.pm}` };
+};
+
+// Real bookings live in Clinic Desk; its page copies the upcoming ones to cd_bookings. Requests the doctor
+// already approved but Clinic Desk has not picked up yet (booking_requests, pending) count too.
+async function bookingContext(settings: any, conv: any, phone: string, file: any) {
   const days = settings.clinic_days ?? {}, cap = settings.capacity?.per_day ?? 30;
-  const now = cairoNow();
+  const now = cairoNow(), local = "0" + phone.replace(/^20/, ""), pid = file?.patient?.id ?? conv.patient_id ?? null;
   const base = new Date(now.date + "T12:00:00Z");
-  for (let i = 0; i < 14; i++) {
+  const end = new Date(base); end.setUTCDate(end.getUTCDate() + 21);
+  const until = end.toISOString().slice(0, 10);
+
+  const [{ data: rows }, { data: reqs }] = await Promise.all([
+    db.from("cd_bookings").select("id,day,phone,patient_id,arrived,seen").gte("day", now.date).lte("day", until),
+    db.from("booking_requests").select("*").eq("status", "pending"),
+  ]);
+  const count: Record<string, number> = {};
+  for (const r of rows ?? []) count[r.day] = (count[r.day] ?? 0) + 1;
+  for (const q of reqs ?? []) if (q.day && q.kind !== "cancel") count[q.day] = (count[q.day] ?? 0) + 1;
+
+  // her own upcoming bookings
+  const mine = (r: any) => r.phone === local || (pid && r.patient_id === pid);
+  const hers = new Map<string, any>();
+  for (const r of rows ?? []) if (mine(r) && !r.seen) hers.set(r.id, { id: r.id, day: r.day });
+  for (const q of reqs ?? []) {
+    if (!(q.phone === local || q.conversation_id === conv.id || (pid && q.patient_id === pid))) continue;
+    if (q.kind === "book" && q.day) hers.set(`req${q.id}`, { id: `req${q.id}`, day: q.day });
+    if (q.kind === "move" && q.booking_id && hers.has(q.booking_id)) hers.get(q.booking_id).day = q.day;
+    if (q.kind === "cancel" && q.booking_id) hers.delete(q.booking_id);
+  }
+  const herList = [...hers.values()]
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map((b) => { const cfg = days[String(new Date(b.day + "T12:00:00Z").getUTCDay())] ?? { arrive: "", pm: "" }; return { ...b, ...dayInfo(b.day, cfg) }; });
+
+  // the next clinic days she can book
+  const open: any[] = [];
+  for (let i = 0; i < 15 && open.length < 6; i++) {
     const d = new Date(base); d.setUTCDate(d.getUTCDate() + i);
     const cfg = days[String(d.getUTCDay())];
     if (!cfg) continue;
     if (i === 0 && now.minutes >= toMin(cfg.start, cfg.pm) - 60) continue; // too late for today
     const day = d.toISOString().slice(0, 10);
-    const { count } = await db.from("bookings").select("id", { count: "exact", head: true }).eq("day", day);
-    return { day, label: `${AR_DAYS[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`, arrive: `${cfg.arrive} ${cfg.pm}`, full: (count ?? 0) >= cap };
+    open.push({ ...dayInfo(day, cfg), full: (count[day] ?? 0) >= cap });
   }
-  return null;
+  const at = settings.cd_sync?.at ? Date.parse(settings.cd_sync.at) : 0;
+  const fresh = Date.now() - at < 36 * 3600e3;
+  return { hers: herList, open, fresh };
 }
 
 // ---------- Claude ----------
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["reply", "flag", "protocol", "book", "alert_reason"],
+  required: ["reply", "flag", "protocol", "book", "day", "booking_id", "alert_reason"],
   properties: {
     reply: { type: "string", description: "The WhatsApp reply to send her, Egyptian Arabic, short." },
     flag: { type: "string", enum: ["green", "yellow", "red"] },
     protocol: { type: "string", description: "Protocol id used (e.g. cold), 'admin', 'doctor' or ''." },
-    book: { type: "string", enum: ["none", "normal", "urgent_offer", "urgent_accepted"] },
+    book: { type: "string", enum: ["none", "normal", "urgent_offer", "urgent_accepted", "move", "cancel"] },
+    day: { type: "string", description: "YYYY-MM-DD from the listed clinic days for normal / urgent_accepted / move, else ''." },
+    booking_id: { type: "string", description: "Her booking_id from the list for move / cancel, else ''." },
     alert_reason: { type: "string", description: "Short Arabic reason for the doctor when flag is yellow/red, else ''." },
   },
 };
 
-async function think(conv: any, settings: any, file: any) {
+async function think(conv: any, settings: any, file: any, phone: string) {
   const bank = (await db.from("qa_bank").select("data").eq("id", "bank").maybeSingle()).data?.data;
   if (!bank) throw new Error("بنك الردود مش متحمّل في Supabase");
   const { data: hist } = await db.from("messages").select("dir,body,status").eq("conversation_id", conv.id).in("status", ["received", "sent"]).order("created_at", { ascending: false }).limit(16);
@@ -225,11 +262,15 @@ async function think(conv: any, settings: any, file: any) {
   while (msgs.length && msgs[0].role !== "user") msgs.shift();
   if (!msgs.length) throw new Error("no incoming text");
 
-  const slot = await nextSlot(settings);
+  const ctx = await bookingContext(settings, conv, phone, file);
   const clinic = settings.numbers?.clinic ?? "01550265700";
   const urgentFee = settings.fees?.urgent ?? 400;
   const today = cairoNow().date;
-  const situation = `اليوم ${today}. ${slot ? `أقرب يوم عيادة: ${slot.label}، الحضور ${slot.arrive}، ${slot.full ? "اليوم ده كامل (فيه حجز مستعجل بـ " + urgentFee + " جنيه)" : "فيه أماكن"}.` : "مفيش أيام عيادة متاحة الأسبوعين الجايين."} اسمها على واتساب: ${conv.name || "مش معروف"}. ${fileNote(file)}`;
+  const hersTxt = !ctx.fresh ? "حجوزات العيادة مش محدثة دلوقتي: ماتأكدش ولا تنقل ولا تلغي أي حجز (book = none)؛ قولها «هتأكدلك وأرد عليكي» و flag = yellow."
+    : ctx.hers.length ? "حجوزاتها الجاية: " + ctx.hers.map((b) => `[booking_id=${b.id}] ${b.label} الحضور ${b.arrive}`).join(" ؛ ") + "."
+    : "مالهاش حجز جاي على رقمها" + (file?.patient ? " ولا على ملفها" : "") + ".";
+  const openTxt = ctx.open.length ? "أيام العيادة الجاية: " + ctx.open.map((d) => `[day=${d.day}] ${d.label} الحضور ${d.arrive} (${d.full ? "كامل — مستعجل بس بـ " + urgentFee + " جنيه" : "فيه أماكن"})`).join(" ؛ ") + "." : "مفيش أيام عيادة متاحة الأسبوعين الجايين.";
+  const situation = `اليوم ${today}. ${hersTxt} ${openTxt} اسمها على واتساب: ${conv.name || "مش معروف"}. ${fileNote(file)}`;
 
   const r = await claude.messages.create({
     model: MODEL,
@@ -241,10 +282,33 @@ async function think(conv: any, settings: any, file: any) {
     ],
     messages: [...msgs, { role: "system", content: situation }] as any,
   });
-  if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك", slot };
+  if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك" };
   const text = r.content.find((b: any) => b.type === "text") as any;
   const out = JSON.parse(text?.text ?? "{}");
-  return { ...out, slot };
+  return checkBooking(out, ctx);
+}
+
+// the model may only pick a listed day / one of her own bookings; anything else goes to the doctor
+function checkBooking(out: any, ctx: any) {
+  const book = out.book ?? "none";
+  if (book === "none" || book === "urgent_offer") return { ...out, book };
+  const bad = (why: string) => ({ ...out, book: "none", flag: out.flag === "red" ? "red" : "yellow", alert_reason: out.alert_reason || why });
+  if (!ctx.fresh) return bad("حجوزات العيادة مش محدثة — افتح Clinic Desk");
+  const day = ctx.open.find((d: any) => d.day === out.day);
+  const mine = ctx.hers.find((b: any) => b.id === out.booking_id);
+  if (book === "normal" || book === "urgent_accepted") {
+    if (!day || (day.full && book === "normal")) return bad("المساعد اختار يوم مش متاح للحجز");
+    return { ...out, book, slot: day };
+  }
+  if (book === "move") {
+    if (!mine || !day || day.full || String(mine.id).startsWith("req")) return bad("طلب نقل حجز — محتاج تتأكد بنفسك");
+    return { ...out, book, slot: day, from: mine };
+  }
+  if (book === "cancel") {
+    if (!mine || String(mine.id).startsWith("req")) return bad("طلب إلغاء حجز — محتاج تتأكد بنفسك");
+    return { ...out, book, from: mine };
+  }
+  return bad("حجز مش مفهوم");
 }
 
 const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد» على واتساب عيادة د. محمد صلاح (نسا وتوليد وحقن مجهري، السويس).
@@ -258,7 +322,14 @@ const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد
 3. العلامات الخطيرة بتتحسب بس لو هي قالتها. ساعتها: مافيش علاج، ابعت رد الطوارئ من red_flag_reply (وسطر الأمل للحالات الطارئة فعلاً)، flag = red، واكتب السبب في alert_reason.
 4. أي حاجة مش في البنك ولا في gap_answers، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور: رد «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير.
 5. عمرك ما تقول إن الدكتور غلط في أي حاجة. ماتغيّرش علاج أو جرعة كتبها. ماتشخّصش من عندك.
-6. الحجز: لو الرد فيه «تعالي العيادة» أو هي عايزة تحجز → book = normal، وقولها اليوم والميعاد من «أقرب يوم عيادة» بالظبط: «حجزتلك يوم [اليوم] الحضور [الميعاد]، ولو عايزة ميعاد تاني كلمي العيادة على ${clinic}.». لو اليوم كامل → book = urgent_offer واعرض عليها حجز مستعجل بـ ${fee} جنيه من غير ما تحجز. لو وافقت على المستعجل في رسالتها → book = urgent_accepted وأكّد لها.
+6. الحجز (حجوزاتها وأيام العيادة مكتوبين في آخر المحادثة):
+   - عايزة تحجز أو الرد فيه «تعالي العيادة»: لو عندها حجز جاي فعلاً قولها ميعادها ومتحجزش تاني (book = none). غير كده اختار أول يوم «فيه أماكن» (أو اليوم اللي هي طلبته لو فيه أماكن) → book = normal و day = تاريخه، وقولها: «حجزتلك يوم [اليوم] الحضور [الميعاد]، ولو عايزة ميعاد تاني كلمي العيادة على ${clinic}.».
+   - لو الأيام اللي تنفع كلها كاملة → book = urgent_offer واعرض حجز مستعجل بـ ${fee} جنيه من غير ما تحجز. لو وافقت على المستعجل → book = urgent_accepted و day = اليوم ده وأكّد لها.
+   - بتسأل على ميعادها: قولها من حجوزاتها (اليوم والحضور)، flag = green. لو مالهاش حجز: «مش لاقي حجز على الرقم ده، الحجز كان باسم مين؟» و flag = yellow و alert_reason «بتسأل عن حجز مش لاقيه».
+   - عايزة تأجل أو تغيّر اليوم: book = move و booking_id = حجزها و day = اليوم اللي طلبته لو فيه أماكن (أو أقرب يوم فيه أماكن بعده)، وقولها: «تمام، نقلتلك الحجز ليوم [اليوم] الحضور [الميعاد].». لو عندها أكتر من حجز ومش واضح أنهي → اسألها.
+   - عايزة تلغي: book = cancel و booking_id = حجزها: «تمام، لغيتلك الحجز، ولو حبيتي تحجزي تاني ابعتيلي.».
+   - لو فيه سبب طبي ورا السؤال (دم، وجع، الدورة اتأخرت…) جاوب على الطبي الأول بالقواعد اللي فوق.
+   - ماتخترعش أيام أو مواعيد مش في القايمة.
 7. الأسعار والأسئلة الإدارية من admin في البنك بس. مافيش أسعار من دماغك.
 8. صور من غير كلام: «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.» و flag = yellow. ڤويس مش مفهوم: «معلش الڤويس مش واضح، ممكن تكتبيلي السؤال تاني؟» و flag = green.
 9. شكوى عامة مش واضحة («تعبت»): اسأل «تعبانة من إيه بالظبط؟» و flag = green، وبعدين امشي على البروتوكول.
