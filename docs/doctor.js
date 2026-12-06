@@ -9,7 +9,7 @@ const BOOK = { normal: 'Will book', urgent_offer: 'Urgent offer', urgent_accepte
 const when = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const local = p => '0' + String(p || '').replace(/^20/, '');
 
-let tab = 'need', open = null, CONV = [], DRAFTS = [], ALERTS = [], PAT = {}, settings = {};
+let tab = 'need', open = null, CONV = [], DRAFTS = [], ALERTS = [], PAT = {}, FAV = [], settings = {};
 
 // ---------- auth ----------
 async function boot() {
@@ -31,12 +31,14 @@ $('#out').onclick = async () => { await sb.auth.signOut(); location.reload() };
 
 // ---------- data ----------
 async function loadAll() {
-  const [s, c, d, a] = await Promise.all([
+  const [s, c, d, a, f] = await Promise.all([
     sb.from('settings').select('key,value'),
     sb.from('conversations').select('*').order('last_at', { ascending: false }).limit(200),
     sb.from('messages').select('*').eq('status', 'draft').order('created_at', { ascending: false }),
     sb.from('alerts').select('*').eq('done', false).order('created_at', { ascending: false }),
+    sb.from('favorites').select('*').order('sort'),
   ]);
+  FAV = f.data || [];
   settings = Object.fromEntries((s.data || []).map(x => [x.key, x.value]));
   CONV = c.data || []; DRAFTS = d.data || []; ALERTS = a.data || [];
   const pids = [...new Set(CONV.map(x => x.patient_id).filter(Boolean))];
@@ -154,10 +156,26 @@ async function closeAlerts(cid) { await sb.from('alerts').update({ done: true })
 
 function renderList() {
   const v = $('#v-chats');
-  if (!CONV.length) { v.innerHTML = '<div class="empty">No chats yet on the assistant number</div>'; return }
-  v.innerHTML = `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${esc(nameOf(c))}</div><div class="s" dir="auto">${esc(c.last_body)}</div></div>
-    ${c.ai_on ? '' : '<span class="chip p">Assistant off</span>'}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="ph">${when(c.last_at)}</span></button>`).join('')}</div>`;
+  const isFav = c => FAV.some(f => f.phone === c.phone);
+  const favs = FAV.length ? `<div class="lbl">★ Favorites</div><div class="favs">${FAV.map(f => `<button class="btn ghost sm" data-fav="${esc(f.phone)}" dir="auto">${esc(f.name)}</button>`).join('')}</div>` : '';
+  if (!CONV.length) { v.innerHTML = favs + '<div class="empty">No chats yet on the assistant number</div>'; wireFavs(); return }
+  v.innerHTML = favs + `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${isFav(c) ? '★ ' : ''}${esc(nameOf(c))}</div><div class="s" dir="auto">${esc(c.last_body)}</div></div>
+    ${c.ai_on || isFav(c) ? '' : '<span class="chip p">Assistant off</span>'}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="ph">${when(c.last_at)}</span></button>`).join('')}</div>`;
   $$('#v-chats [data-c]').forEach(b => b.onclick = () => openChat(+b.dataset.c));
+  wireFavs();
+}
+// a favorite: open the chat, or start one (the database names it and keeps the assistant off for staff)
+function wireFavs() {
+  $$('#v-chats [data-fav]').forEach(b => b.onclick = async () => {
+    const phone = b.dataset.fav;
+    let c = CONV.find(x => x.phone === phone);
+    if (!c) {
+      const { data, error } = await sb.from('conversations').insert({ phone }).select('*').single();
+      if (error) return alert('Could not open the chat: ' + error.message);
+      CONV.unshift(data); c = data;
+    }
+    openChat(c.id);
+  });
 }
 
 async function openChat(id, quiet) {
