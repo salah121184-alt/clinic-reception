@@ -1,16 +1,16 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>مساعدي — د. محمد صلاح</title>
+<title>My Assistant — Dr. Mohamed Salah</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="مساعدي">
+<meta name="apple-mobile-web-app-title" content="My Assistant">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#f5f5f7">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -23,11 +23,11 @@ COLOUR and TYPE: same Apple look as the secretary page; red / orange / green fla
 */
 :root{color-scheme:light;--bg:#f5f5f7;--card:#fff;--ink:#1d1d1f;--soft:#6e6e73;--line:#e5e5ea;--fill:#f2f2f7;--blue:#0071e3;--green:#34c759;--orange:#ff9f0a;--red:#ff3b30;--purple:#8e5cf7}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,"SF Arabic","IBM Plex Sans Arabic",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,"SF Pro Text","SF Arabic","IBM Plex Sans Arabic",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .num{font-variant-numeric:tabular-nums;font-family:-apple-system,"SF Pro Display",system-ui,sans-serif;direction:ltr;unicode-bidi:isolate}
 .top{position:sticky;top:0;z-index:5;background:rgba(245,245,247,.8);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid #d2d2d780}
 .topin{max-width:980px;margin:0 auto;padding:10px max(4vw,14px);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.top h1{margin:0;font-size:22px;flex:1}
+.top h1{margin:0;font-size:22px;flex:1;white-space:nowrap}
 .seg{display:inline-flex;background:#e3e3e8;border-radius:10px;padding:2px}
 .seg button{border:0;background:transparent;font:inherit;font-size:15px;padding:6px 14px;border-radius:8px;cursor:pointer;min-height:34px}
 .seg button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
@@ -45,8 +45,8 @@ textarea{min-height:96px;resize:vertical;line-height:1.6}
 .link{background:none;border:0;font:inherit;font-size:14px;color:var(--soft);cursor:pointer}
 .sw{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--soft);cursor:pointer;user-select:none}
 .sw input{display:none}.sw i{width:44px;height:26px;border-radius:13px;background:#d1d1d6;position:relative;transition:.2s}
-.sw i:after{content:"";position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:.2s}
-.sw input:checked+i{background:var(--green)}.sw input:checked+i:after{right:20px}
+.sw i:after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:.2s}
+.sw input:checked+i{background:var(--green)}.sw input:checked+i:after{left:20px}
 .head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .nm{font-weight:600}.ph{color:var(--soft);font-size:14px}
 .chip{border-radius:999px;padding:0 9px;font-size:13px;line-height:22px}
@@ -57,7 +57,7 @@ textarea{min-height:96px;resize:vertical;line-height:1.6}
 .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap}
 .alert{display:flex;gap:10px;align-items:center;justify-content:space-between}
 .empty{color:var(--soft);text-align:center;padding:40px 10px}
-.list button{display:flex;width:100%;text-align:right;gap:10px;align-items:center;border:0;background:var(--card);font:inherit;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.list button{display:flex;width:100%;text-align:left;gap:10px;align-items:center;border:0;background:var(--card);font:inherit;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
 .list button:first-child{border-radius:16px 16px 0 0}.list button:last-child{border-radius:0 0 16px 16px;border-bottom:0}
 .list .t{flex:1}.list .s{color:var(--soft);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .thread{display:flex;flex-direction:column;gap:6px;margin:10px 0}
@@ -73,6 +73,8 @@ textarea{min-height:96px;resize:vertical;line-height:1.6}
 .preg{color:#1d7a35;font-weight:600}
 .bell{border:0;background:var(--fill);border-radius:999px;min-height:34px;padding:4px 12px;font:inherit;font-size:14px;cursor:pointer}.bell.on{background:#34c75926;color:#1d7a35}
 .sheet{position:fixed;inset:auto 0 0 0;background:#fff;border-radius:20px 20px 0 0;box-shadow:0 -6px 30px rgba(0,0,0,.18);padding:20px 20px 34px;z-index:20;max-width:560px;margin:0 auto}.sheet ol{padding-inline-start:20px;margin:8px 0 14px}.sheet li{margin:6px 0}
+.btn.rec{background:#ff3b30;color:#fff}
+audio{max-width:100%;height:40px}
 .btn.sm{min-height:34px;padding:4px 10px;font-size:14px}
 .srch input{margin-top:6px;font-size:15px;padding:8px 10px}.srch .res{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 @media(max-width:600px){.b{max-width:92%}}
@@ -80,21 +82,21 @@ textarea{min-height:96px;resize:vertical;line-height:1.6}
 </head>
 <body>
 <section class="card login" id="login" hidden>
-  <h2>مساعدي</h2><p>د. محمد صلاح</p>
+  <h2>My Assistant</h2><p>Dr. Mohamed Salah</p>
   <form id="loginf">
     <input name="user" type="text" autocomplete="username" value="doctor" hidden>
-    <input name="pass" type="password" dir="ltr" autocomplete="current-password" placeholder="الباسورد" required>
+    <input name="pass" type="password" dir="ltr" autocomplete="current-password" placeholder="Password" required>
     <div style="height:12px"></div>
-    <button class="btn" type="submit" style="width:100%">دخول</button><div class="err" id="lerr"></div>
+    <button class="btn" type="submit" style="width:100%">Sign in</button><div class="err" id="lerr"></div>
   </form>
 </section>
 <div id="app" hidden>
 <div class="top"><div class="topin">
-  <h1>مساعدي</h1>
-  <label class="sw" title="المساعد بيكتب ردود"><input type="checkbox" id="master"><i></i><span id="mlbl">المساعد شغال</span></label>
-  <div class="seg" id="tabs"><button class="on" data-t="need">محتاجاك <span class="badge" id="needn" hidden></span></button><button data-t="chats">المحادثات</button></div>
-  <button class="bell" id="bell" hidden>🔔 الإشعارات</button>
-  <button class="link" id="out">خروج</button>
+  <h1>My Assistant</h1>
+  <label class="sw" title="The assistant drafts replies"><input type="checkbox" id="master"><i></i><span id="mlbl">Assistant on</span></label>
+  <div class="seg" id="tabs"><button class="on" data-t="need">Needs you <span class="badge" id="needn" hidden></span></button><button data-t="chats">Chats</button></div>
+  <button class="bell" id="bell" hidden>🔔 Notifications</button>
+  <button class="link" id="out">Sign out</button>
 </div></div>
 <main id="v-need"></main>
 <main id="v-chats" hidden></main>

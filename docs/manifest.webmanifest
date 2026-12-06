@@ -1,8 +1,8 @@
 {
-  "name": "مساعدي — د. محمد صلاح",
-  "short_name": "مساعدي",
-  "lang": "ar",
-  "dir": "rtl",
+  "name": "My Assistant — Dr. Mohamed Salah",
+  "short_name": "My Assistant",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "./doctor.html",
   "scope": "./",
   "display": "standalone",

@@ -66,12 +66,12 @@ Deno.serve(async (req) => {
     }
     // ping his phone (free web push); the lock screen shows who and why, never her file
     const who = conv.name || ("0" + phone.replace(/^20/, ""));
-    const TITLE: Record<string, string> = { red: "🔴 حالة خطر", yellow: "🟠 محتاجاك", green: "🟢 رد جاهز" };
-    await pushAll(db, { title: `${TITLE[flag] ?? "رسالة جديدة"} — ${who}`, body: (draft.alert_reason || body || "رسالة جديدة").slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    const TITLE: Record<string, string> = { red: "🔴 Urgent", yellow: "🟠 Needs you", green: "🟢 Reply ready" };
+    await pushAll(db, { title: `${TITLE[flag] ?? "New message"} — ${who}`, body: (draft.alert_reason || body || "New message").slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
     // Auto-send is OFF while mode = 'draft'. The doctor approves each reply from his page (function wa-send).
   } catch (e) {
     await db.from("alerts").insert({ conversation_id: conv.id, level: "yellow", reason: "المساعد ماعرفش يكتب رد: " + String((e as Error)?.message ?? e).slice(0, 200) });
-    await pushAll(db, { title: `🟠 محتاجاك — ${conv.name || phone}`, body: "المساعد ماعرفش يكتب رد، شوف الرسالة.", url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    await pushAll(db, { title: `🟠 Needs you — ${conv.name || phone}`, body: "The assistant could not draft a reply — please check.", url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
   }
   return ok({ stored: true });
 });

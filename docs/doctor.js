@@ -4,9 +4,9 @@ import { SUPABASE_URL, SUPABASE_KEY, DOCTOR_EMAIL } from './config.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const FLAG = { red: 'خطر', yellow: 'محتاج رأيك', green: 'من البنك' };
-const BOOK = { normal: 'هيحجزها', urgent_offer: 'عرض مستعجل', urgent_accepted: 'حجز مستعجل' };
-const when = t => new Date(t).toLocaleString('ar-EG', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const FLAG = { red: 'Urgent', yellow: 'Needs you', green: 'From the bank' };
+const BOOK = { normal: 'Will book', urgent_offer: 'Urgent offer', urgent_accepted: 'Urgent booking' };
+const when = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const local = p => '0' + String(p || '').replace(/^20/, '');
 
 let tab = 'need', open = null, CONV = [], DRAFTS = [], ALERTS = [], PAT = {}, settings = {};
@@ -16,7 +16,7 @@ async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return showLogin();
   const { data: prof } = await sb.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
-  if (prof?.role !== 'doctor') { await sb.auth.signOut(); return showLogin('الحساب ده مش حساب الدكتور') }
+  if (prof?.role !== 'doctor') { await sb.auth.signOut(); return showLogin('This is not the doctor account') }
   $('#login').hidden = true; $('#app').hidden = false;
   await loadAll(); live(); setupPush(); openFromLink(location.href);
 }
@@ -24,7 +24,7 @@ function showLogin(msg = '') { $('#app').hidden = true; $('#login').hidden = fal
 $('#loginf').addEventListener('submit', async e => {
   e.preventDefault(); $('#lerr').textContent = '';
   const { error } = await sb.auth.signInWithPassword({ email: DOCTOR_EMAIL, password: e.target.pass.value });
-  if (error) { $('#lerr').textContent = 'الباسورد غلط'; return }
+  if (error) { $('#lerr').textContent = 'Wrong password'; return }
   boot();
 });
 $('#out').onclick = async () => { await sb.auth.signOut(); location.reload() };
@@ -56,7 +56,7 @@ async function send(payload, btn) {
   btn && (btn.disabled = true);
   const { data, error } = await sb.functions.invoke('wa-send', { body: payload });
   btn && (btn.disabled = false);
-  if (error || data?.error) { alert('ماتبعتتش: ' + (data?.error || error?.message || '')); return false }
+  if (error || data?.error) { alert('Not sent: ' + (data?.error || error?.message || '')); return false }
   return true;
 }
 
@@ -68,17 +68,17 @@ function fileCard(c) {
     const s = p.summary || {}, lv = s.lastVisit || {}, w = s.pregnancy?.lmp ? weeks(s.pregnancy.lmp) : null;
     const row = (k, v) => v ? `<div><span class="ph">${k}:</span> ${esc(v)}</div>` : '';
     return `<div class="file"><div class="head" style="margin:0"><span class="nm">📁 ${esc(p.name_ar || p.name)}</span><span class="ph">${esc(p.name_ar ? p.name : '')}</span>
-        <button class="link" data-unlink="${c.id}" style="margin-inline-start:auto">مش هي؟</button></div>
+        <button class="link" data-unlink="${c.id}" style="margin-inline-start:auto">Not her?</button></div>
       ${s.alerts ? `<div class="danger">⚠ ${esc(s.alerts)}</div>` : ''}
-      ${w !== null ? `<div class="preg">حامل · الأسبوع ${w}${s.pregnancy.edd ? ' · الولادة المتوقعة ' + esc(s.pregnancy.edd) : ''}</div>` : (s.episode?.kind ? `<div class="preg">${esc(s.episode.kind)}</div>` : '')}
-      ${row('السن', s.age)}${row('Obstetric', s.obstetricHx)}${row('Medical', s.medicalHx)}${row('Surgical', s.surgicalHx)}${row('Risk', (s.risks || []).join('، '))}
-      ${lv.date ? `<div class="lbl">آخر زيارة ${esc(lv.date)}</div>${row('الشكوى', lv.complaint)}${row('السونار', lv.ultrasound)}${row('العلاج', lv.rx)}${row('ملاحظات', lv.notes)}` : ''}
-      ${s.nextVisit ? row('الزيارة الجاية', s.nextVisit + (s.nextNotes ? ' — ' + s.nextNotes : '')) : ''}</div>`;
+      ${w !== null ? `<div class="preg">Pregnant · ${w} weeks${s.pregnancy.edd ? ' · EDD ' + esc(s.pregnancy.edd) : ''}</div>` : (s.episode?.kind ? `<div class="preg">${esc(s.episode.kind)}</div>` : '')}
+      ${row('Age', s.age)}${row('Obstetric', s.obstetricHx)}${row('Medical', s.medicalHx)}${row('Surgical', s.surgicalHx)}${row('Risk', (s.risks || []).join(', '))}
+      ${lv.date ? `<div class="lbl">Last visit ${esc(lv.date)}</div>${row('Complaint', lv.complaint)}${row('U/S', lv.ultrasound)}${row('Rx', lv.rx)}${row('Notes', lv.notes)}` : ''}
+      ${s.nextVisit ? row('Next visit', s.nextVisit + (s.nextNotes ? ' — ' + s.nextNotes : '')) : ''}</div>`;
   }
   const cand = (c.candidates || []).map(x => `<button class="btn ghost sm" data-link="${c.id}" data-pid="${esc(x.id)}">${esc(x.name_ar || x.name)}${x.name_ar && x.name ? ' · ' + esc(x.name) : ''}</button>`).join('');
-  return `<div class="file none"><div class="ph">${cand ? 'يمكن تكون واحدة من دول — اختار ملفها:' : (c.name_asked ? 'مالقيناش ملفها برقمها — المساعد سألها على اسمها.' : 'مالقيناش ملفها برقمها.')}</div>
+  return `<div class="file none"><div class="ph">${cand ? 'Could be one of these — pick her file:' : (c.name_asked ? 'No file for this number — the assistant asked her full name.' : 'No file for this number.')}</div>
     ${cand ? `<div class="acts" style="justify-content:flex-start">${cand}</div>` : ''}
-    <div class="srch"><input placeholder="دوّر على ملفها بالاسم أو الرقم…" data-q="${c.id}"><div class="res" data-r="${c.id}"></div></div></div>`;
+    <div class="srch"><input placeholder="Find her file by name or number…" data-q="${c.id}"><div class="res" data-r="${c.id}"></div></div></div>`;
 }
 function wireFiles(root) {
   root.querySelectorAll('[data-link]').forEach(b => b.onclick = async () => { await sb.from('conversations').update({ patient_id: b.dataset.pid, candidates: [] }).eq('id', +b.dataset.link); await loadAll(); if (open) openChat(open, true) });
@@ -86,7 +86,7 @@ function wireFiles(root) {
   root.querySelectorAll('[data-q]').forEach(inp => { let tm; inp.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
     const q = inp.value.trim(), box = root.querySelector(`[data-r="${inp.dataset.q}"]`); if (q.length < 3) { box.innerHTML = ''; return }
     const { data } = await sb.rpc('find_patients', { q, n: 6 });
-    box.innerHTML = (data || []).map(x => `<button class="btn ghost sm" data-link="${inp.dataset.q}" data-pid="${esc(x.id)}">${esc(x.name_ar || x.name)}${x.name_ar ? ' · ' + esc(x.name) : ''} <span class="ph num">${esc((x.phones || [])[0] || '')}</span></button>`).join('') || '<span class="ph">مفيش</span>';
+    box.innerHTML = (data || []).map(x => `<button class="btn ghost sm" data-link="${inp.dataset.q}" data-pid="${esc(x.id)}">${esc(x.name_ar || x.name)}${x.name_ar ? ' · ' + esc(x.name) : ''} <span class="ph num">${esc((x.phones || [])[0] || '')}</span></button>`).join('') || '<span class="ph">No match</span>';
     wireFiles(box);
   }, 300) } });
 }
@@ -96,7 +96,7 @@ function render() {
   const n = DRAFTS.length + ALERTS.filter(a => !DRAFTS.some(d => d.conversation_id === a.conversation_id)).length;
   $('#needn').hidden = !n; $('#needn').textContent = n;
   $('#master').checked = !!settings.assistant?.on;
-  $('#mlbl').textContent = settings.assistant?.on ? 'المساعد شغال (مسودات بس)' : 'المساعد واقف';
+  $('#mlbl').textContent = settings.assistant?.on ? 'Assistant on (drafts only)' : 'Assistant off';
   $('#v-need').hidden = tab !== 'need'; $('#v-chats').hidden = tab !== 'chats';
   if (tab === 'need') renderNeed(); else if (!open) renderList();
 }
@@ -104,7 +104,7 @@ function render() {
 async function renderNeed() {
   const v = $('#v-need');
   const lone = ALERTS.filter(a => !DRAFTS.some(d => d.conversation_id === a.conversation_id));
-  if (!DRAFTS.length && !lone.length) { v.innerHTML = '<div class="empty">مفيش حاجة محتاجاك دلوقتي 🤍</div>'; return }
+  if (!DRAFTS.length && !lone.length) { v.innerHTML = '<div class="empty">Nothing needs you right now 🤍</div>'; return }
   // her latest messages for each draft
   const ids = [...new Set(DRAFTS.map(d => d.conversation_id))];
   const { data: ins } = ids.length ? await sb.from('messages').select('conversation_id,body,created_at').in('conversation_id', ids).eq('dir', 'in').order('created_at', { ascending: false }).limit(60) : { data: [] };
@@ -113,20 +113,20 @@ async function renderNeed() {
     const hers = (ins || []).filter(x => x.conversation_id === d.conversation_id && x.created_at <= d.created_at).slice(0, 3).reverse();
     const al = ALERTS.find(a => a.conversation_id === d.conversation_id);
     return `<div class="card" data-d="${d.id}">
-      <div class="head"><span class="nm">${esc(c.name || 'من غير اسم')}</span><span class="ph num">${esc(local(c.phone))}</span>
+      <div class="head"><span class="nm">${esc(c.name || 'No name')}</span><span class="ph num">${esc(local(c.phone))}</span>
         <span class="chip ${d.flag || 'green'}">${FLAG[d.flag] || ''}</span>${d.protocol ? `<span class="chip p">${esc(d.protocol)}</span>` : ''}
         ${m.book && m.book !== 'none' ? `<span class="chip book">${BOOK[m.book]}${m.slot ? ' · ' + esc(m.slot.label) : ''}</span>` : ''}
         <span class="ph" style="margin-inline-start:auto">${when(d.created_at)}</span></div>
-      ${al?.reason || m.alert_reason ? `<div class="lbl">ليه محتاجاك: ${esc(al?.reason || m.alert_reason)}</div>` : ''}
+      ${al?.reason || m.alert_reason ? `<div class="lbl">Why: ${esc(al?.reason || m.alert_reason)}</div>` : ''}
       ${fileCard(c)}
-      <div class="lbl">هي كتبت</div>${hers.map(h => `<div class="her">${esc(h.body)}</div>`).join('')}
-      <div class="lbl">المساعد عايز يرد</div><textarea>${esc(d.body)}</textarea>
-      <div class="acts"><button class="btn ghost" data-a="chat">افتح المحادثة</button><button class="btn ghost" data-a="drop">مش هبعت</button><button class="btn" data-a="send">ابعت</button></div>
+      <div class="lbl">She wrote</div>${hers.map(h => `<div class="her" dir="auto">${esc(h.body)}</div>`).join('')}
+      <div class="lbl">Suggested reply</div><textarea dir="auto">${esc(d.body)}</textarea>
+      <div class="acts"><button class="btn ghost" data-a="chat">Open chat</button><button class="btn ghost" data-a="drop">Discard</button><button class="btn" data-a="send">Send</button></div>
     </div>`;
   }).join('') + lone.map(a => {
     const c = conv(a.conversation_id);
-    return `<div class="card alert" data-al="${a.id}"><div><span class="chip ${a.level}">${a.level === 'red' ? 'خطر' : 'تنبيه'}</span> <span class="nm">${esc(c.name || local(c.phone))}</span><div class="ph">${esc(a.reason)}</div></div>
-      <div class="acts" style="margin:0"><button class="btn ghost" data-a="chat">افتح</button><button class="btn ghost" data-a="done">خلاص</button></div></div>`;
+    return `<div class="card alert" data-al="${a.id}"><div><span class="chip ${a.level}">${a.level === 'red' ? 'Urgent' : 'Alert'}</span> <span class="nm">${esc(c.name || local(c.phone))}</span><div class="ph" dir="auto">${esc(a.reason)}</div></div>
+      <div class="acts" style="margin:0"><button class="btn ghost" data-a="chat">Open</button><button class="btn ghost" data-a="done">Done</button></div></div>`;
   }).join('');
   wireFiles(v);
   $$('#v-need [data-d]').forEach(card => {
@@ -145,9 +145,9 @@ async function closeAlerts(cid) { await sb.from('alerts').update({ done: true })
 
 function renderList() {
   const v = $('#v-chats');
-  if (!CONV.length) { v.innerHTML = '<div class="empty">لسه مفيش محادثات على رقم المساعد</div>'; return }
-  v.innerHTML = `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${esc(c.name || local(c.phone))}</div><div class="s">${esc(c.last_body)}</div></div>
-    ${c.ai_on ? '' : '<span class="chip p">المساعد مقفول</span>'}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="ph">${when(c.last_at)}</span></button>`).join('')}</div>`;
+  if (!CONV.length) { v.innerHTML = '<div class="empty">No chats yet on the assistant number</div>'; return }
+  v.innerHTML = `<div class="list">${CONV.map(c => `<button data-c="${c.id}"><div class="t"><div class="nm">${esc(c.name || local(c.phone))}</div><div class="s" dir="auto">${esc(c.last_body)}</div></div>
+    ${c.ai_on ? '' : '<span class="chip p">Assistant off</span>'}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="ph">${when(c.last_at)}</span></button>`).join('')}</div>`;
   $$('#v-chats [data-c]').forEach(b => b.onclick = () => openChat(+b.dataset.c));
 }
 
@@ -156,17 +156,56 @@ async function openChat(id, quiet) {
   const { data: ms } = await sb.from('messages').select('*').eq('conversation_id', id).order('created_at').limit(300);
   if (!quiet && c.unread) sb.from('conversations').update({ unread: 0 }).eq('id', id);
   const keep = v.querySelector('#rbox')?.value || '';
-  v.innerHTML = `<div class="card"><div class="head"><button class="link" id="back">→ رجوع</button><span class="nm">${esc(c.name || 'من غير اسم')}</span><span class="ph num">${esc(local(c.phone))}</span>
-      <label class="sw" style="margin-inline-start:auto"><input type="checkbox" id="aiOne" ${c.ai_on ? 'checked' : ''}><i></i><span>المساعد في المحادثة دي</span></label></div>
+  v.innerHTML = `<div class="card"><div class="head"><button class="link" id="back">← Back</button><span class="nm">${esc(c.name || 'No name')}</span><span class="ph num">${esc(local(c.phone))}</span>
+      <label class="sw" style="margin-inline-start:auto"><input type="checkbox" id="aiOne" ${c.ai_on ? 'checked' : ''}><i></i><span>Assistant in this chat</span></label></div>
     ${fileCard(c)}
-    <div class="thread">${(ms || []).map(m => `<div class="b ${m.dir === 'in' ? 'in' : m.status === 'sent' ? 'out' : m.status}">${esc(m.body)}<small>${when(m.created_at)}${m.status === 'draft' ? ' · مسودة مستنياك' : m.status === 'discarded' ? ' · ماتبعتتش' : m.status === 'failed' ? ' · فشلت' : ''}</small></div>`).join('')}</div>
-    <textarea id="rbox" placeholder="اكتب ردك هنا…">${esc(keep)}</textarea>
-    <div class="acts"><button class="btn" id="rsend">ابعت</button></div></div>`;
+    <div class="thread">${(ms || []).map(m => `<div class="b ${m.dir === 'in' ? 'in' : m.status === 'sent' ? 'out' : m.status}" dir="auto">${m.media_url && /^https:\/\//.test(m.media_url) && (m.meta?.kind === 'voice' || /audio|voice|\[audio\]|🎤/i.test(m.body)) ? `<audio controls preload="none" src="${esc(m.media_url)}"></audio>` : esc(m.body)}<small>${when(m.created_at)}${m.status === 'draft' ? ' · draft waiting for you' : m.status === 'discarded' ? ' · not sent' : m.status === 'failed' ? ' · failed' : ''}</small></div>`).join('')}</div>
+    <textarea id="rbox" dir="auto" placeholder="Type your reply…">${esc(keep)}</textarea>
+    <div class="acts"><span id="vstat" class="ph" style="margin-inline-end:auto"></span><button class="btn ghost" id="vrec" title="Record a voice note">🎤 Voice</button><button class="btn" id="rsend">Send</button></div></div>`;
   wireFiles(v);
   $('#back').onclick = () => { open = null; renderList() };
   $('#aiOne').onchange = async e => { await sb.from('conversations').update({ ai_on: e.target.checked }).eq('id', id); loadAll() };
   $('#rsend').onclick = async e => { const body = $('#rbox').value.trim(); if (!body) return; if (await send({ conversation_id: id, body }, e.target)) { $('#rbox').value = ''; await closeAlerts(id); openChat(id) } };
+  wireVoice(id);
   window.scrollTo(0, document.body.scrollHeight);
+}
+
+// ---------- voice notes: record → listen → send (WhatsApp takes mp4/AAC or ogg/opus; iPhone records mp4) ----------
+let rec = null;
+function wireVoice(id) {
+  const btn = $('#vrec'), stat = $('#vstat');
+  const type = ['audio/mp4', 'audio/ogg;codecs=opus'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
+  if (!type) { btn.disabled = true; btn.title = 'This browser cannot record a WhatsApp voice note — use your iPhone'; return }
+  btn.onclick = async () => {
+    if (rec?.state === 'recording') return rec.stop();
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }) } catch { return sheet('Microphone is blocked. Allow it in Settings → Safari (or the app) → Microphone.') }
+    const chunks = [], t0 = Date.now();
+    rec = new MediaRecorder(stream, { mimeType: type });
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    const tick = setInterval(() => { stat.textContent = `● Recording ${Math.floor((Date.now() - t0) / 1000)}s`; }, 250);
+    btn.textContent = '■ Stop'; btn.classList.add('rec');
+    rec.onstop = () => {
+      clearInterval(tick); stream.getTracks().forEach(t => t.stop());
+      btn.textContent = '🎤 Voice'; btn.classList.remove('rec'); stat.textContent = '';
+      const blob = new Blob(chunks, { type: type.split(';')[0] });
+      if (blob.size < 2000) return;
+      const url = URL.createObjectURL(blob);
+      sheet(`<b>Voice note · ${Math.round((Date.now() - t0) / 1000)}s</b><audio controls src="${url}" style="width:100%;margin:10px 0"></audio>
+        <div class="acts"><button class="btn" id="vsend">Send voice note</button></div>`);
+      $('#vsend').onclick = async e => {
+        e.target.disabled = true; e.target.textContent = 'Sending…';
+        const ext = type.startsWith('audio/mp4') ? 'm4a' : 'ogg';
+        const path = `${crypto.randomUUID()}.${ext}`;
+        const up = await sb.storage.from('voice').upload(path, blob, { contentType: type.split(';')[0] });
+        if (up.error) { e.target.disabled = false; e.target.textContent = 'Send voice note'; return alert('Upload failed: ' + up.error.message) }
+        const media_url = sb.storage.from('voice').getPublicUrl(path).data.publicUrl;
+        if (await send({ conversation_id: id, media_url }, null)) { $('#sheet').hidden = true; await closeAlerts(id); openChat(id) }
+        else { e.target.disabled = false; e.target.textContent = 'Send voice note' }
+      };
+    };
+    rec.start();
+  };
 }
 
 function setTab() { $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab)); render() }
@@ -174,7 +213,7 @@ $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; open = nu
 $('#master').onchange = async e => {
   const value = { ...(settings.assistant || { mode: 'draft' }), on: e.target.checked };
   const { error } = await sb.from('settings').update({ value }).eq('key', 'assistant');
-  if (error) alert('ماتحفظش'); loadAll();
+  if (error) alert('Not saved'); loadAll();
 };
 
 // ---------- deep link from a notification: doctor.html?c=<conversation id> ----------
@@ -195,7 +234,7 @@ const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushOK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const b64 = s => { const p = '='.repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)) };
-function sheet(html) { const el = $('#sheet'); el.innerHTML = html + '<div class="acts"><button class="btn ghost" id="shx">تمام</button></div>'; el.hidden = false; $('#shx').onclick = () => el.hidden = true }
+function sheet(html) { const el = $('#sheet'); el.innerHTML = html + '<div class="acts"><button class="btn ghost" id="shx">OK</button></div>'; el.hidden = false; $('#shx').onclick = () => el.hidden = true }
 
 async function setupPush() {
   clearBadge();
@@ -203,16 +242,16 @@ async function setupPush() {
   const reg = pushOK ? await navigator.serviceWorker.register('./sw.js') : null;
   const sub = reg ? await reg.pushManager.getSubscription() : null;
   const on = !!sub && Notification.permission === 'granted';
-  bell.classList.toggle('on', on); bell.textContent = on ? '🔔 الإشعارات شغالة' : '🔕 شغّل الإشعارات';
+  bell.classList.toggle('on', on); bell.textContent = on ? '🔔 Notifications on' : '🔕 Turn on notifications';
   if (on) sb.from('push_subs').upsert({ endpoint: sub.endpoint, sub: sub.toJSON(), ua: navigator.userAgent.slice(0, 160) }, { onConflict: 'endpoint' });
   bell.onclick = async () => {
-    if (isIOS && !standalone) return sheet(`<b>عشان الإشعارات توصلك على الأيفون:</b><ol>
-      <li>افتح الصفحة دي من <b>Safari</b>.</li><li>دوس زرار المشاركة <b>⬆︎</b> تحت.</li>
-      <li>اختار <b>Add to Home Screen</b> ثم <b>Add</b>.</li><li>افتح «مساعدي» من الأيقونة الجديدة، وادخل بالباسورد، ودوس 🔕 تاني.</li></ol>`);
-    if (!pushOK) return sheet('الجهاز ده مش بيدعم الإشعارات من المتصفح.');
+    if (isIOS && !standalone) return sheet(`<b>To get notifications on iPhone:</b><ol>
+      <li>Open this page in <b>Safari</b>.</li><li>Tap the Share button <b>⬆︎</b>.</li>
+      <li>Choose <b>Add to Home Screen</b> → <b>Add</b>.</li><li>Open the new icon, sign in, and tap 🔕 again.</li></ol>`);
+    if (!pushOK) return sheet('This device does not support web notifications.');
     if (on) return testPush(bell);
     const perm = await Notification.requestPermission();
-    if (perm !== 'granted') return sheet('الإشعارات اتقفلت. افتحها من: الإعدادات ← الإشعارات ← مساعدي ← Allow Notifications.');
+    if (perm !== 'granted') return sheet('Notifications are blocked. Turn them on in Settings → Notifications → My Assistant → Allow Notifications.');
     bell.disabled = true;
     try {
       const { data: k } = await sb.functions.invoke('push', { method: 'GET' });
@@ -220,7 +259,7 @@ async function setupPush() {
       const { error } = await sb.from('push_subs').upsert({ endpoint: s.endpoint, sub: s.toJSON(), ua: navigator.userAgent.slice(0, 160) }, { onConflict: 'endpoint' });
       if (error) throw error;
       await setupPush(); await testPush($('#bell'));
-    } catch (e) { sheet('ماقدرتش أشغّل الإشعارات: ' + esc(e?.message || e)) }
+    } catch (e) { sheet('Could not turn on notifications: ' + esc(e?.message || e)) }
     finally { bell.disabled = false }
   };
 }
@@ -228,7 +267,7 @@ async function testPush(btn) {
   btn.disabled = true;
   const { data, error } = await sb.functions.invoke('push', { body: { test: true } });
   btn.disabled = false;
-  sheet(error || !data?.sent ? 'الإشعار التجريبي ماوصلش. جرّب تقفل الأبلكيشن وتفتحه تاني.' : 'بعتلك إشعار تجريبي 🔔 — لو وصلك يبقى كله تمام.<br><span class="ph">وعشان يرن حتى في وضع عدم الإزعاج: الإعدادات ← Focus ← Do Not Disturb ← Apps ← ضيف «مساعدي».</span>');
+  sheet(error || !data?.sent ? 'The test notification did not go out. Close the app and open it again.' : 'Test notification sent 🔔 — if it arrived, you are all set.<br><span class="ph">To ring during Do Not Disturb: Settings → Focus → Do Not Disturb → Apps → add My Assistant.</span>');
 }
 
 boot();

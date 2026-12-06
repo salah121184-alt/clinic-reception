@@ -19,6 +19,6 @@ Deno.serve(async (req) => {
   const { data: prof } = await db.from("profiles").select("role").eq("id", u.user.id).maybeSingle();
   if (prof?.role !== "doctor") return json({ error: "doctor only" }, 403);
 
-  const sent = await pushAll(db, { title: "🟢 مساعدي شغال", body: "كده الإشعارات هتوصلك أول ما مريضة تبعت.", url: "./doctor.html", tag: "test" });
+  const sent = await pushAll(db, { title: "🟢 My Assistant is on", body: "You will be notified as soon as a patient writes.", url: "./doctor.html", tag: "test" });
   return json({ sent });
 });
