@@ -190,7 +190,7 @@ const dayInfo = (day: string, cfg: any) => {
 // Real bookings live in Clinic Desk; its page copies the upcoming ones to cd_bookings. Requests the doctor
 // already approved but Clinic Desk has not picked up yet (booking_requests, pending) count too.
 async function bookingContext(settings: any, conv: any, phone: string, file: any) {
-  const days = settings.clinic_days ?? {}, cap = settings.capacity?.per_day ?? 30;
+  const days = settings.clinic_days ?? {}, cap = Number(settings.capacity?.per_day) || 0; // 0 = no daily limit
   const now = cairoNow(), local = "0" + phone.replace(/^20/, ""), pid = file?.patient?.id ?? conv.patient_id ?? null;
   const base = new Date(now.date + "T12:00:00Z");
   const end = new Date(base); end.setUTCDate(end.getUTCDate() + 21);
@@ -226,7 +226,7 @@ async function bookingContext(settings: any, conv: any, phone: string, file: any
     if (!cfg) continue;
     if (i === 0 && now.minutes >= toMin(cfg.start, cfg.pm) - 60) continue; // too late for today
     const day = d.toISOString().slice(0, 10);
-    open.push({ ...dayInfo(day, cfg), full: (count[day] ?? 0) >= cap });
+    open.push({ ...dayInfo(day, cfg), full: cap > 0 && (count[day] ?? 0) >= cap });
   }
   const at = settings.cd_sync?.at ? Date.parse(settings.cd_sync.at) : 0;
   const fresh = Date.now() - at < 36 * 3600e3;
