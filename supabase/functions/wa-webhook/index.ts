@@ -4,6 +4,10 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { pushAll } from "../_shared/push.ts";
+import { GRAPH, metaToken, sendWA } from "../_shared/wa.ts";
+
+// Meta's webhook check token (not a secret: the ?k= key in the URL is what protects this function)
+const VERIFY = "drmsalah-assistant";
 
 const MODEL = "claude-haiku-5-5"; // agreed with the doctor: Haiku for the always-on replies (≈$2–3/month)
 const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || (() => { try { return String(Object.values(JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}"))[0] ?? ""); } catch { return ""; } })();
@@ -17,10 +21,52 @@ Deno.serve(async (req) => {
   // The key lives in public.app_secrets (RLS on, no policies: only this function's service role reads it).
   const key = Deno.env.get("WEBHOOK_KEY") || (await db.from("app_secrets").select("value").eq("name", "webhook_key").maybeSingle()).data?.value;
   if (!key || url.searchParams.get("k") !== key) return new Response("forbidden", { status: 403 });
+  // Meta checks the address once when it is saved in the App: answer its challenge
+  if (req.method === "GET") {
+    if (url.searchParams.get("hub.mode") === "subscribe" && url.searchParams.get("hub.verify_token") === VERIFY)
+      return new Response(url.searchParams.get("hub.challenge") ?? "", { status: 200 });
+    return ok();
+  }
   if (req.method !== "POST") return ok();
 
   let p: any;
   try { p = await req.json(); } catch { return ok({ ignored: "not json" }); }
+  // straight from Meta (since 2026-12-07): one call may carry several messages / delivery reports
+  if (p?.object === "whatsapp_business_account") {
+    const done: unknown[] = [];
+    for (const one of fromMeta(p)) done.push(await handle(one).then((r) => r.json()).catch((e) => ({ error: String(e?.message ?? e) })));
+    return ok({ meta: done });
+  }
+  return handle(p);
+});
+
+/** Meta's payload → the same shape 180 sent, so everything below works for both. */
+function fromMeta(p: any) {
+  const out: any[] = [];
+  for (const e of p.entry ?? []) for (const ch of e.changes ?? []) {
+    const v = ch.value ?? {};
+    const names = new Map((v.contacts ?? []).map((c: any) => [String(c.wa_id), String(c.profile?.name ?? "")]));
+    for (const s of v.statuses ?? []) {
+      out.push({ via: "meta", raw: s, message: { status: s.status, whatsapp_message_id: s.id, error: s.errors ?? null, is_new_message: false } });
+    }
+    for (const m of v.messages ?? []) {
+      const t = String(m.type ?? ""), md = m[t] ?? {};
+      const media = ["image", "audio", "video", "document", "sticker"].includes(t) && md.id
+        ? { id: md.id, type: t === "audio" && md.voice ? "voice" : t, mime_type: md.mime_type ?? "" } : null;
+      const body = t === "text" ? m.text?.body
+        : t === "button" ? m.button?.text
+        : t === "interactive" ? (m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title)
+        : t === "location" ? `📍 ${m.location?.name ?? ""} https://maps.google.com/?q=${m.location?.latitude},${m.location?.longitude}`
+        : t === "contacts" ? "👤 " + (m.contacts ?? []).map((x: any) => `${x.name?.formatted_name ?? ""} ${(x.phones ?? []).map((ph: any) => ph.phone).join(" ")}`).join(" ؛ ")
+        : (md.caption ?? "");
+      out.push({ via: "meta", message: { body: body ?? "", media, whatsapp_message_id: m.id, is_new_message: true },
+        contact: { phone_number: m.from, first_name: names.get(String(m.from)) ?? "" } });
+    }
+  }
+  return out;
+}
+
+async function handle(p: any): Promise<Response> {
   const m = p?.message, c = p?.contact;
   // delivery report for something we sent → log it; a refusal marks our message failed and tells the doctor
   if (m?.status || m?.is_new_message === false) {
@@ -37,7 +83,7 @@ Deno.serve(async (req) => {
   }
   if (!m || !c?.phone_number || m.is_new_message === false || m.status) return ok({ ignored: "not an incoming message" });
   let body: string = (m.body ?? "").toString().trim();
-  const media = m.media?.link ? m.media : null;
+  const media = m.media?.link || m.media?.id ? m.media : null;
   if (!body && !media) return ok({ ignored: "empty" });
 
   const phone = String(c.phone_number).replace(/\D/g, "");
@@ -121,7 +167,7 @@ Deno.serve(async (req) => {
     await notifyDoctor(conv, file, shownNow, "yellow", "").catch(() => 0);
   }
   return ok({ stored: true });
-});
+}
 
 // ---------- his WhatsApp notification (his ask 2026-12-07) ----------
 // Every new patient message → a WhatsApp from the assistant number to his own number, with a link that opens the chat
@@ -133,20 +179,13 @@ async function notifyDoctor(conv: any, file: any, text: string, flag: string, re
   if (staff) return 0; // the assistants' / secretaries' own chats
   const { data: fresh } = await db.from("conversations").select("notified_at").eq("id", conv.id).maybeSingle();
   if (flag !== "red" && fresh?.notified_at && Date.now() - Date.parse(fresh.notified_at) < 10 * 60e3) return 0;
-  const settings = Object.fromEntries(((await db.from("settings").select("key,value").in("key", ["numbers", "wa180"])).data ?? []).map((s: any) => [s.key, s.value]));
-  const doctor = String(settings.numbers?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
-  const base = String(settings.wa180?.base ?? "").replace(/\/$/, "");
-  const token = Deno.env.get("WA180_TOKEN");
-  if (!doctor || !base || !token) return 0;
+  const numbers = (await db.from("settings").select("value").eq("key", "numbers").maybeSingle()).data?.value as any;
+  const doctor = String(numbers?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
+  if (!doctor) return 0;
   const who = file?.patient?.name_ar || conv.name || ("0" + String(conv.phone).replace(/^20/, ""));
   const head = flag === "red" ? "🔴 محتاجاك دلوقتي" : flag === "yellow" ? "🟠 رسالة محتاجاك" : "📩 رسالة جديدة";
   const msg = [`${head} — ${who}`, text.slice(0, 160), reason ? `(${reason})` : "", `افتح: ${DESK}#chat-${conv.id}`].filter(Boolean).join("\n");
-  const r = await fetch(`${base}/contact/send-message`, {
-    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ phone_number: doctor, message_body: msg }),
-  });
-  const res = await r.json().catch(() => ({}));
-  const good = r.ok && res?.result !== "failed";
+  const { ok: good, res } = await sendWA(db, doctor, msg);
   await db.from("conversations").update({ notified_at: new Date().toISOString(), notify_result: good ? "sent" : JSON.stringify(res).slice(0, 300) }).eq("id", conv.id);
   return good ? 1 : 0;
 }
@@ -155,8 +194,19 @@ async function notifyDoctor(conv: any, file: any, text: string, flag: string, re
 function isAudio(media: any) {
   return /audio|voice|ptt/i.test(String(media.type ?? "")) || /^audio\//i.test(String(media.mime_type ?? media.mimetype ?? ""));
 }
-/** 180 gives a link to the file; try it plain, then with our 180 token. */
+/** Meta gives a media id (ask Graph for the file's address, then fetch it with the token); 180 gives a link. */
 async function download(media: any): Promise<{ buf: Uint8Array; type: string }> {
+  const meta = await metaToken(db);
+  if (media.id && !media.link) {
+    if (!meta) throw new Error("Meta key not set");
+    const g = await fetch(`${GRAPH}/${media.id}`, { headers: { authorization: `Bearer ${meta}` } });
+    const j: any = await g.json().catch(() => ({}));
+    if (!g.ok || !j.url) throw new Error(`meta media ${g.status}`);
+    const f = await fetch(j.url, { headers: { authorization: `Bearer ${meta}` } });
+    if (!f.ok) throw new Error(`meta media file ${f.status}`);
+    const type = String(j.mime_type || f.headers.get("content-type") || media.mime_type || "application/octet-stream").split(";")[0];
+    return { buf: new Uint8Array(await f.arrayBuffer()), type };
+  }
   let r = await fetch(media.link);
   if (!r.ok && Deno.env.get("WA180_TOKEN")) r = await fetch(media.link, { headers: { authorization: `Bearer ${Deno.env.get("WA180_TOKEN")}` } });
   if (!r.ok) throw new Error(`media download ${r.status}`);
@@ -372,7 +422,7 @@ async function think(conv: any, settings: any, file: any, phone: string) {
   if (r.stop_reason === "refusal") return { reply: "", flag: "yellow", protocol: "", book: "none", alert_reason: "المساعد رفض يرد — محتاج ردك" };
   const text = r.content.find((b: any) => b.type === "text") as any;
   const out = JSON.parse(text?.text ?? "{}");
-  return checkBooking(noHospital(bankOnly(out, bank, allowed), bank), ctx);
+  return checkBooking(bankOnly(out, bank, allowed), ctx);
 }
 
 // only answers from the bank go to her; anything else waits for the doctor (his words 2026-12-06)
@@ -382,15 +432,6 @@ function bankOnly(out: any, bank: any, allowed: string[]) {
   if (src !== "doctor" && allowed.includes(src)) return out;
   const hold = bank?.red_flag_reply?.message || "أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.";
   return { ...out, reply: hold, protocol: "doctor", flag: out.flag === "red" ? "red" : "yellow", book: "none", day: "", booking_id: "", alert_reason: out.alert_reason || "سؤال مش في البنك — محتاج ردك" };
-}
-
-// the doctor alone decides to send a woman to hospital or call something dangerous (his words 2026-12-06):
-// a draft that says so becomes the holding reply, flagged red, no booking
-const HOSPITAL = /مستشف|استقبال|طوارئ|طارئ|الأمل|خطر|خطير|emergency|hospital/i;
-function noHospital(out: any, bank: any) {
-  if (!HOSPITAL.test(String(out.reply ?? ""))) return out;
-  const hold = bank?.red_flag_reply?.message || "أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.";
-  return { ...out, reply: hold, flag: "red", book: "none", day: "", booking_id: "", alert_reason: out.alert_reason || "المساعد كان هيقولها تروح المستشفى — قرارك" };
 }
 
 // the model may only pick a listed day / one of her own bookings; anything else goes to the doctor
