@@ -12,6 +12,14 @@ const reply = (b: unknown, status = 200) => new Response(JSON.stringify(b), { st
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
+    // From Clinic Desk's Assistant tab (2026-12-07): the doctor's approved reply lands in public.outbox and a DB
+    // trigger calls here with ?k=<webhook_key> and { outbox_id }. Same sending as below; bookings are made by Clinic Desk itself.
+    const k = new URL(req.url).searchParams.get("k");
+    if (k) {
+      const key = (await admin.from("app_secrets").select("value").eq("name", "webhook_key").maybeSingle()).data?.value;
+      if (!key || k !== key) return reply({ error: "forbidden" }, 403);
+      return reply(await sendOutbox(Number((await req.json()).outbox_id)));
+    }
     // who is calling?
     const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
     const { data: u } = await admin.auth.getUser(jwt);
@@ -87,3 +95,36 @@ Deno.serve(async (req) => {
     return reply({ error: String((e as Error)?.message ?? e) }, 500);
   }
 });
+
+async function sendOutbox(id: number) {
+  const { data: ob } = await admin.from("outbox").select("*").eq("id", id).maybeSingle();
+  if (!ob || ob.status !== "queued") return { skipped: "not queued" };
+  const fail = async (result: unknown) => { await admin.from("outbox").update({ status: "failed", result: JSON.stringify(result).slice(0, 500) }).eq("id", id); return { error: result }; };
+  const { data: conv } = await admin.from("conversations").select("*").eq("id", ob.conversation_id).single();
+  if (!conv) return fail("no conversation");
+  const base = ((await admin.from("settings").select("value").eq("key", "wa180").single()).data?.value?.base ?? "").replace(/\/$/, "");
+  const token = Deno.env.get("WA180_TOKEN");
+  if (!base || !token) return fail("180 is not connected");
+  const text = String(ob.body).trim();
+  const r = await fetch(`${base}/contact/send-message`, {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ phone_number: conv.phone, message_body: text }),
+  });
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok || res?.result === "failed") return fail(res);
+  const wa_id = (JSON.stringify(res).match(/wamid\.[A-Za-z0-9_=\-+\/]+/) ?? [null])[0];
+  const draft = ob.message_id ? (await admin.from("messages").select("*").eq("id", ob.message_id).maybeSingle()).data : null;
+  let mid: number | null = null;
+  if (draft && draft.status === "draft") {
+    await admin.from("messages").update({ status: "sent", body: text, wa_id, meta: { ...draft.meta, edited: text !== draft.body, by: "desk", ...(ob.meta ?? {}), wa180: res } }).eq("id", draft.id);
+    mid = draft.id;
+  } else {
+    mid = (await admin.from("messages").insert({ conversation_id: conv.id, dir: "out", body: text, status: "sent", wa_id, meta: { by: "desk", ...(ob.meta ?? {}), wa180: res } }).select("id").single()).data?.id ?? null;
+  }
+  // older drafts of this chat are answered now
+  await admin.from("messages").update({ status: "discarded" }).eq("conversation_id", conv.id).eq("status", "draft");
+  await admin.from("conversations").update({ last_at: new Date().toISOString(), last_body: text.slice(0, 120), unread: 0 }).eq("id", conv.id);
+  await admin.from("alerts").update({ done: true }).eq("conversation_id", conv.id).eq("done", false);
+  await admin.from("outbox").update({ status: "sent", sent_at: new Date().toISOString(), result: mid ? String(mid) : null }).eq("id", id);
+  return { ok: true, message_id: mid };
+}

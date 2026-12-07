@@ -42,6 +42,10 @@ Deno.serve(async (req) => {
 
   const phone = String(c.phone_number).replace(/\D/g, "");
   const name = [c.first_name, c.last_name].filter(Boolean).join(" ").trim();
+  // his own number: not a patient. His daily message only keeps WhatsApp's 24-hour window open for the notifications.
+  const docNum = String(((await db.from("settings").select("value").eq("key", "numbers").maybeSingle()).data?.value as any)?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
+  // …unless he starts it with «تجربة» / «test» to try the assistant as a patient
+  if (docNum && phone === docNum && !/^\s*(تجربة|تجربه|test)/i.test(body)) return ok({ ignored: "doctor's own number" });
 
   // conversation
   let { data: conv } = await db.from("conversations").select("*").eq("phone", phone).maybeSingle();
@@ -71,6 +75,7 @@ Deno.serve(async (req) => {
   const settings = Object.fromEntries(((await db.from("settings").select("key,value")).data ?? []).map((s: any) => [s.key, s.value]));
   if (!settings.assistant?.on || !conv.ai_on) {
     await pushAll(db, { title: `💬 ${conv.name || "0" + phone.replace(/^20/, "")}`, body: shownNow.slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    await notifyDoctor(conv, file, shownNow, "green", "").catch(() => 0);
     return ok({ stored: true, ai: "off" });
   }
 
@@ -88,13 +93,43 @@ Deno.serve(async (req) => {
     const who = conv.name || ("0" + phone.replace(/^20/, ""));
     const TITLE: Record<string, string> = { red: "🔴 Urgent", yellow: "🟠 Needs you", green: "🟢 Reply ready" };
     await pushAll(db, { title: `${TITLE[flag] ?? "New message"} — ${who}`, body: (draft.alert_reason || body || "New message").slice(0, 140), url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    await notifyDoctor(conv, file, shownNow, flag, draft.alert_reason || "").catch(() => 0);
     // Auto-send is OFF while mode = 'draft'. The doctor approves each reply from his page (function wa-send).
   } catch (e) {
     await db.from("alerts").insert({ conversation_id: conv.id, level: "yellow", reason: "المساعد ماعرفش يكتب رد: " + String((e as Error)?.message ?? e).slice(0, 200) });
     await pushAll(db, { title: `🟠 Needs you — ${conv.name || phone}`, body: "The assistant could not draft a reply — please check.", url: `./doctor.html?c=${conv.id}`, tag: `c${conv.id}` }).catch(() => 0);
+    await notifyDoctor(conv, file, shownNow, "yellow", "").catch(() => 0);
   }
   return ok({ stored: true });
 });
+
+// ---------- his WhatsApp notification (his ask 2026-12-07) ----------
+// Every new patient message → a WhatsApp from the assistant number to his own number, with a link that opens the chat
+// in Clinic Desk's Assistant tab. One per chat per 10 minutes (a red one always goes). Works only while he has written to
+// the assistant number in the last 24 hours (WhatsApp's rule), so he sends it a «صباح الخير» once a day.
+const DESK = "https://claude.ai/artifact/M9tZDFE7bs8TYSjwSvB8mb";
+async function notifyDoctor(conv: any, file: any, text: string, flag: string, reason: string) {
+  const { count: staff } = await db.from("favorites").select("id", { count: "exact", head: true }).eq("phone", conv.phone);
+  if (staff) return 0; // the assistants' / secretaries' own chats
+  const { data: fresh } = await db.from("conversations").select("notified_at").eq("id", conv.id).maybeSingle();
+  if (flag !== "red" && fresh?.notified_at && Date.now() - Date.parse(fresh.notified_at) < 10 * 60e3) return 0;
+  const settings = Object.fromEntries(((await db.from("settings").select("key,value").in("key", ["numbers", "wa180"])).data ?? []).map((s: any) => [s.key, s.value]));
+  const doctor = String(settings.numbers?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
+  const base = String(settings.wa180?.base ?? "").replace(/\/$/, "");
+  const token = Deno.env.get("WA180_TOKEN");
+  if (!doctor || !base || !token) return 0;
+  const who = file?.patient?.name_ar || conv.name || ("0" + String(conv.phone).replace(/^20/, ""));
+  const head = flag === "red" ? "🔴 محتاجاك دلوقتي" : flag === "yellow" ? "🟠 رسالة محتاجاك" : "📩 رسالة جديدة";
+  const msg = [`${head} — ${who}`, text.slice(0, 160), reason ? `(${reason})` : "", `افتح: ${DESK}#chat-${conv.id}`].filter(Boolean).join("\n");
+  const r = await fetch(`${base}/contact/send-message`, {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ phone_number: doctor, message_body: msg }),
+  });
+  const res = await r.json().catch(() => ({}));
+  const good = r.ok && res?.result !== "failed";
+  await db.from("conversations").update({ notified_at: new Date().toISOString(), notify_result: good ? "sent" : JSON.stringify(res).slice(0, 300) }).eq("id", conv.id);
+  return good ? 1 : 0;
+}
 
 // ---------- voice notes ----------
 function isAudio(media: any) {
