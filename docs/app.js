@@ -163,11 +163,7 @@ function remindPlan() {
   const targets = [2, 3].map(n => plus(send, n)).filter(isClinic);
   return { send, targets };
 }
-const remindText = b => {
-  const h = DAYS[String(parse(b.day).getDay())] || DAYS['0'];
-  return [`🌸 صباح الخير${ya(b.name)}`, 'بنفكرك بميعادك عند د/ محمد صلاح', `📆 يوم ${longDay(b.day)}`,
-    `⏰ الحضور من الساعة ${toArDigits(h.arrive)} ${h.pm}، والدخول بأسبقية الحضور`, '', 'لو حابة تأجلي أو تلغي، ابعتيلنا هنا.', 'نشوفك على خير 🤍'].join(NL);
-};
+const remindText = b => [`🌸 صباح الخير${ya(b.name)}`, `بنفكرك بميعاد متابعتك مع د/ محمد صلاح يوم ${longDay(b.day)}.`, 'لو حابة تأكدي الحجز ابعتيلنا.'].join(NL);
 const rebookText = name => [`أهلاً${ya(name)} 🌸`, 'كان عندك حجز النهارده عند د. محمد صلاح ومقدرناش نشوفك.', 'لو تحبي نحجزلك ميعاد تاني ابعتيلنا اليوم المناسب.'].join(NL);
 
 // WhatsApp Desktop on Windows turns newer emoji in a wa.me link into "?": the link gets older symbols, the copy button keeps the real ones
