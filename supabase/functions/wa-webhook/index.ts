@@ -45,7 +45,15 @@ Deno.serve(async (req) => {
   // his own number: not a patient. His daily message only keeps WhatsApp's 24-hour window open for the notifications.
   const docNum = String(((await db.from("settings").select("value").eq("key", "numbers").maybeSingle()).data?.value as any)?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
   // …unless it has «تجربة» / «test» anywhere, to try the assistant as a patient. Ignored ones are still logged (wa_events 'doctor').
-  if (docNum && phone === docNum && !/(تجرب[ةه]|test)/i.test(body)) {
+  // a test stays open for 2 hours after his last «تجربة» message, so the rest of the test chat needs no test word
+  const testOpen = async () => {
+    const { data: cv } = await db.from("conversations").select("id").eq("phone", phone).maybeSingle();
+    if (!cv) return false;
+    const since = new Date(Date.now() - 2 * 3600e3).toISOString();
+    const { count } = await db.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", cv.id).eq("dir", "in").gte("created_at", since).or("body.ilike.%تجربة%,body.ilike.%تجربه%,body.ilike.%test%");
+    return (count ?? 0) > 0;
+  };
+  if (docNum && phone === docNum && !/(تجرب[ةه]|test)/i.test(body) && !(await testOpen())) {
     await db.from("wa_events").insert({ wa_id: null, status: "doctor", payload: p });
     return ok({ ignored: "doctor's own number" });
   }
