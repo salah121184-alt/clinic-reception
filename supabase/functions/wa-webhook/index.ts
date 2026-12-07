@@ -44,8 +44,11 @@ Deno.serve(async (req) => {
   const name = [c.first_name, c.last_name].filter(Boolean).join(" ").trim();
   // his own number: not a patient. His daily message only keeps WhatsApp's 24-hour window open for the notifications.
   const docNum = String(((await db.from("settings").select("value").eq("key", "numbers").maybeSingle()).data?.value as any)?.doctor ?? "").replace(/\D/g, "").replace(/^0/, "20");
-  // …unless he starts it with «تجربة» / «test» to try the assistant as a patient
-  if (docNum && phone === docNum && !/^\s*(تجربة|تجربه|test)/i.test(body)) return ok({ ignored: "doctor's own number" });
+  // …unless it has «تجربة» / «test» anywhere, to try the assistant as a patient. Ignored ones are still logged (wa_events 'doctor').
+  if (docNum && phone === docNum && !/(تجرب[ةه]|test)/i.test(body)) {
+    await db.from("wa_events").insert({ wa_id: null, status: "doctor", payload: p });
+    return ok({ ignored: "doctor's own number" });
+  }
 
   // conversation
   let { data: conv } = await db.from("conversations").select("*").eq("phone", phone).maybeSingle();
