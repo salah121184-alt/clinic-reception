@@ -15,7 +15,10 @@ Deno.serve(async (req) => {
   const get = url.searchParams.get("get"), sub = url.searchParams.get("sub");
   if (get && !/access_token|input_token/i.test(get)) { const r = await fetch(`${GRAPH}/${get}`, { headers: h }); return j({ status: r.status, body: await r.json().catch(() => null) }); }
   if (sub && /^\d+$/.test(sub)) {
-    const p = await fetch(`${GRAPH}/${sub}/subscribed_apps`, { method: "POST", headers: h });
+    // ?cb=1: Meta sends this WhatsApp account's messages for our app straight to wa-webhook
+    const cb = url.searchParams.get("cb") === "1"
+      ? JSON.stringify({ override_callback_uri: `${Deno.env.get("SUPABASE_URL")}/functions/v1/wa-webhook?k=${key}`, verify_token: "drmsalah-assistant" }) : undefined;
+    const p = await fetch(`${GRAPH}/${sub}/subscribed_apps`, { method: "POST", headers: { ...h, ...(cb ? { "content-type": "application/json" } : {}) }, body: cb });
     const a = await fetch(`${GRAPH}/${sub}/subscribed_apps`, { headers: h });
     return j({ post: { status: p.status, body: await p.json().catch(() => null) }, now: await a.json().catch(() => null) });
   }
