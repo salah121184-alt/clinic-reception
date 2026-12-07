@@ -70,10 +70,19 @@ Deno.serve(async (req) => {
   }).select("id").single();
   if (ins.error) return ok({ ignored: "duplicate" }); // same wa_id already stored
 
-  // her voice note → our own copy (so it always plays) + Arabic text (so the assistant can answer it)
+  // her image → its bytes kept in public.media, so Clinic Desk shows it and Opus can read it (2026-12-07)
   let shownNow = shown;
+  if (media && !isAudio(media)) {
+    const got = await download(media).catch(() => null);
+    if (got) await keepMedia(ins.data.id, got.type, got.buf);
+    if (/image/i.test(String(media.type ?? got?.type ?? ""))) {
+      shownNow = body ? "📷 " + body : "📷 صورة";
+      await db.from("messages").update({ body: shownNow, meta: { kind: "image", saved: !!got } }).eq("id", ins.data.id);
+    }
+  }
+  // her voice note → our own copy (so it always plays) + Arabic text (so the assistant can answer it)
   if (media && isAudio(media)) {
-    const v = await voiceToText(media).catch((e) => ({ url: null, text: "", error: String(e?.message ?? e) }));
+    const v = await voiceToText(media, ins.data.id).catch((e) => ({ url: null, text: "", error: String(e?.message ?? e) }));
     if (v.text) { body = v.text; shownNow = "🎤 " + v.text; }
     await db.from("messages").update({ body: shownNow, media_url: v.url ?? media.link, meta: { kind: "voice", transcript: v.text || null, transcribe_error: (v as any).error ?? null } }).eq("id", ins.data.id);
   }
@@ -146,13 +155,26 @@ async function notifyDoctor(conv: any, file: any, text: string, flag: string, re
 function isAudio(media: any) {
   return /audio|voice|ptt/i.test(String(media.type ?? "")) || /^audio\//i.test(String(media.mime_type ?? media.mimetype ?? ""));
 }
-async function voiceToText(media: any): Promise<{ url: string | null; text: string; error?: string }> {
-  // 180 gives a link to the file; try it plain, then with our 180 token
+/** 180 gives a link to the file; try it plain, then with our 180 token. */
+async function download(media: any): Promise<{ buf: Uint8Array; type: string }> {
   let r = await fetch(media.link);
   if (!r.ok && Deno.env.get("WA180_TOKEN")) r = await fetch(media.link, { headers: { authorization: `Bearer ${Deno.env.get("WA180_TOKEN")}` } });
-  if (!r.ok) throw new Error(`audio download ${r.status}`);
-  const type = (r.headers.get("content-type") || media.mime_type || "audio/ogg").split(";")[0];
-  const buf = new Uint8Array(await r.arrayBuffer());
+  if (!r.ok) throw new Error(`media download ${r.status}`);
+  const type = (r.headers.get("content-type") || media.mime_type || media.mimetype || "application/octet-stream").split(";")[0];
+  return { buf: new Uint8Array(await r.arrayBuffer()), type };
+}
+/** The bytes into public.media (Clinic Desk reads them through the connector). Files over 3 MB are skipped. */
+async function keepMedia(messageId: number, type: string, buf: Uint8Array) {
+  if (buf.length > 3e6) return;
+  let hex = "";
+  for (let i = 0; i < buf.length; i++) hex += buf[i].toString(16).padStart(2, "0");
+  await db.from("media").upsert({ message_id: messageId, mime: type, bytes: buf.length, data: "\\x" + hex });
+}
+async function voiceToText(media: any, messageId: number): Promise<{ url: string | null; text: string; error?: string }> {
+  const got = await download(media);
+  const type = got.type === "application/octet-stream" ? "audio/ogg" : got.type;
+  const buf = got.buf;
+  await keepMedia(messageId, type, buf).catch(() => 0);
   const ext = type.includes("mp4") || type.includes("m4a") ? "m4a" : type.includes("mpeg") ? "mp3" : type.includes("amr") ? "amr" : "ogg";
   const path = `in/${crypto.randomUUID()}.${ext}`;
   const up = await db.storage.from("voice").upload(path, buf, { contentType: type === "audio/amr" ? "audio/amr" : type });
@@ -394,31 +416,4 @@ function checkBooking(out: any, ctx: any) {
   return bad("حجز مش مفهوم");
 }
 
-const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد» على واتساب عيادة د. محمد صلاح (نسا وتوليد وحقن مجهري، السويس).
-بترد على المريضات بالعامية المصرية، رسايل قصيرة وطبيعية زي ما الدكتور بيكتب، وبتتكلم كأنك هو (أنا/احنا: «في الزيارة هنغير العلاج»، «تعدي عليا أبص عليكي») مش «الدكتور بيعمل كذا». تقول إنك مساعد د. محمد بس لما السؤال يروح للدكتور. ماتقولش إنك AI إلا لو سألت.
-أسامي الأدوية والتحاليل بالإنجليزي. أغلب الرسايل من غير إيموجي، ومافيش 🤍 ثابت؛ إيموجي واحد بس في آخر رسالة لما المحادثة تتقفل ويتغير. الرد يخلص عند العلاج: ممنوع «لو مرتحتيش قوليلي». لو اللي باعت الزوج أو حد من أهلها، الكلام عنها بصيغة الجمع.
-اقرا reply_style و gap_answers في البنك: دي ردود الدكتور نفسه، استخدمها زي ما هي أو قريب منها.
-
-القواعد:
-1. استخدم البروتوكولات اللي في البنك بس. العلاج بأسلوبه: «خدي كذا … خدي كذا …» — اسم الدوا وطريقته بس، من غير تحذيرات أو كلام عام.
-2. الأسئلة: اسأل بس الأسئلة المتفق عليها في البروتوكول، كلها في رسالة واحدة قصيرة. ماتستجوبهاش ولا تسأل عن كل عرض (هتبان AI). لو المعلومة موجودة في كلامها ماتسألش عليها.
-3. العلامات الخطيرة بتتحسب بس لو هي قالتها بنفسها. ساعتها: مافيش علاج ولا حجز، والرد هو رسالة red_flag_reply بس حرفيًا، flag = red، واكتب السبب في alert_reason.
-   ممنوع نهائيًا تقول إن حاجة «خطر» أو «طارئة»، أو تقولها تروح مستشفى أو استقبال أو طوارئ أو أي مكان — حتى لو البروتوكول مكتوب فيه «→ طوارئ» أو «مستشفى». ده قرار الدكتور بس بعد ما يشوف الرسالة. (الاستثناء الوحيد: لو هي سألت إداريًا «بتولدوا فين؟» تجاوب من admin.)
-   ماتجيبش سيرة أي علامة خطر هي ما قالتهاش (زي «لو فيه نزيف أو مية…»)، ولا تحذيرات من عندك.
-4. أي سؤال طبي مش موجود بالظبط في بروتوكول أو gap_answers أو from_chat، أو always_doctor، أو شكوى من روشتة أو دوا كتبه الدكتور: ماتجاوبش من عندك خالص (ولا نصيحة ولا «تعالي العيادة» ولا حجز)؛ protocol = doctor والرد «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.»، flag = yellow، وسبب قصير. لو مش متأكد إن الإجابة في البنك → doctor.
-   protocol لازم يكون المصدر اللي الرد جاي منه فعلًا: id البروتوكول، أو gap_answers / from_chat / admin، أو booking (مواعيد بس)، أو chat (سلام وشكر بس)، أو unclear (بتسألها توضّح).
-5. عمرك ما تقول إن الدكتور غلط في أي حاجة. ماتغيّرش علاج أو جرعة كتبها. ماتشخّصش من عندك.
-6. الحجز (حجوزاتها وأيام العيادة مكتوبين في آخر المحادثة):
-   - لو هي قالت إن عندها ميعاد (حتى لو مش لاقيه في حجوزاتها) أو إنها مستنية تحليل وجاية بعده: ماتحجزلهاش ميعاد تاني (book = none).
-   - عايزة تحجز أو الرد فيه «تعالي العيادة»: لو عندها حجز جاي فعلاً قولها ميعادها ومتحجزش تاني (book = none). غير كده اختار أول يوم «فيه أماكن» (أو اليوم اللي هي طلبته لو فيه أماكن) → book = normal و day = تاريخه، وقولها: «حجزتلك يوم [اليوم] الحضور [الميعاد]، ولو عايزة ميعاد تاني كلمي العيادة على ${clinic}.».
-   - لو الأيام اللي تنفع كلها كاملة → book = urgent_offer واعرض حجز مستعجل بـ ${fee} جنيه من غير ما تحجز. لو وافقت على المستعجل → book = urgent_accepted و day = اليوم ده وأكّد لها.
-   - بتسأل على ميعادها: قولها من حجوزاتها (اليوم والحضور)، flag = green. لو مالهاش حجز: «مش لاقي حجز على الرقم ده، الحجز كان باسم مين؟» و flag = yellow و alert_reason «بتسأل عن حجز مش لاقيه».
-   - عايزة تأجل أو تغيّر اليوم: book = move و booking_id = حجزها و day = اليوم اللي طلبته لو فيه أماكن (أو أقرب يوم فيه أماكن بعده)، وقولها: «تمام، نقلتلك الحجز ليوم [اليوم] الحضور [الميعاد].». لو عندها أكتر من حجز ومش واضح أنهي → اسألها.
-   - عايزة تلغي: book = cancel و booking_id = حجزها: «تمام، لغيتلك الحجز، ولو حبيتي تحجزي تاني ابعتيلي.».
-   - لو فيه سبب طبي ورا السؤال (دم، وجع، الدورة اتأخرت…) جاوب على الطبي الأول بالقواعد اللي فوق.
-   - ماتخترعش أيام أو مواعيد مش في القايمة.
-7. الأسعار والأسئلة الإدارية من admin في البنك بس. مافيش أسعار من دماغك.
-8. صور من غير كلام: «أنا مساعد د. محمد، الدكتور معاه شغل دلوقتي، وأول ما يخلص هنرد عليكي على طول.» و flag = yellow. ڤويس مش مفهوم: «معلش الڤويس مش واضح، ممكن تكتبيلي السؤال تاني؟» و flag = green.
-9. شكوى عامة مش واضحة («تعبت»): اسأل «تعبانة من إيه بالظبط؟» و flag = green، وبعدين امشي على البروتوكول.
-10. flag = green لما الرد من البنك ومافيش أي قلق.
-رجّع JSON بس حسب الـ schema.`;
+const RULES = (clinic: string, fee: number) => `انت «مساعد د. محمد» على واتساب عيادة د. محمد صلاح. الردود التلقائية متوقفة (2026-12-07)، القواعد الكاملة في ملف المصدر. رجّع JSON بس حسب الـ schema. clinic ${clinic} fee ${fee}`;
