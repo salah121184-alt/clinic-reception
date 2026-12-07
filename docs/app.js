@@ -153,6 +153,21 @@ const checkText = b => [`🌸 صباح الخير${ya(b.name)}`, '', 'ده فر�
   'في حالة أي استفسار طبي،', 'برجاء التواصل مع مساعد د. محمد على الرقم ده:', `📱 ${NUM.assistant}`, `https://wa.me/2${NUM.assistant}`, 'وهيرد عليكِ في خلال دقايق إن شاء الله.', '',
   `📆 ولو حابة تحجزي ميعاد، ابعتيلنا هنا على رقم الحجز ${NUM.clinic}`, '',
   '⚠️ في حالات الطوارئ،', 'برجاء عدم الاعتماد على الواتساب،', 'والتوجّه فورًا إلى مستشفى الأمل،', 'وهما هيتواصلوا مع الدكتور على الفور.', '', 'نتمنالك تمام الصحة 🌷'].join(NL);
+// Reminders (his plan 2026-12-07): Friday morning → Sunday + Monday bookings; Monday morning → Wednesday + Thursday.
+// Saturday / Tuesday still show the same list so a missed morning can catch up. A booking made on or after the send day is skipped: its confirmation is fresh.
+const longDay = k => parse(k).toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
+function remindPlan() {
+  const w = parse(T).getDay();
+  const back = { 5: 0, 6: 1, 1: 0, 2: 1 }[w]; if (back === undefined) return null;
+  const send = plus(T, -back);
+  const targets = [2, 3].map(n => plus(send, n)).filter(isClinic);
+  return { send, targets };
+}
+const remindText = b => {
+  const h = DAYS[String(parse(b.day).getDay())] || DAYS['0'];
+  return [`🌸 صباح الخير${ya(b.name)}`, 'بنفكرك بميعادك عند د/ محمد صلاح', `📆 يوم ${longDay(b.day)}`,
+    `⏰ الحضور من الساعة ${toArDigits(h.arrive)} ${h.pm}، والدخول بأسبقية الحضور`, '', 'لو حابة تأجلي أو تلغي، ابعتيلنا هنا.', 'نشوفك على خير 🤍'].join(NL);
+};
 const rebookText = name => [`أهلاً${ya(name)} 🌸`, 'كان عندك حجز النهارده عند د. محمد صلاح ومقدرناش نشوفك.', 'لو تحبي نحجزلك ميعاد تاني ابعتيلنا اليوم المناسب.'].join(NL);
 
 // WhatsApp Desktop on Windows turns newer emoji in a wa.me link into "?": the link gets older symbols, the copy button keeps the real ones
@@ -178,12 +193,28 @@ function renderChk() {
   const ds = prevClinic(T, CHECK_DAYS); if (isClinic(T) && new Date().getHours() >= 23) ds.unshift(T);
   const C = B.filter(b => ds.includes(b.day) && came(b) && b.phone).sort((a, b) => (a.chk_sent ? 1 : 0) - (b.chk_sent ? 1 : 0) || b.day.localeCompare(a.day));
   const left = C.filter(b => !b.chk_sent).length;
-  $('#chkleft').textContent = left; $('#chkn').textContent = left ? '· ' + left : ''; $('#chkdone').textContent = `اتبعت ${C.length - left} من ${C.length}`;
+  const rl = renderRem(); $('#chkleft').textContent = left; $('#chkn').textContent = left + rl ? '· ' + (left + rl) : ''; $('#chkdone').textContent = `اتبعت ${C.length - left} من ${C.length}`;
   $('#chklist').innerHTML = C.length ? C.map(b => `<div class="row">
     <div class="turn num ${b.chk_sent ? 'ok' : ''}">${b.chk_sent ? '✓' : '·'}</div>
     <div><div class="nm">${esc(b.name)}</div><div class="meta"><span>${esc(b.type)}</span>${b.case_kind ? `<span>${esc(b.case_kind)}</span>` : ''}<span class="num" dir="ltr">${esc(b.phone)}</span><span>${b.day === lastClinic() ? 'حضرت امبارح' : 'حضرت ' + esc(dayName(b.day))}</span></div></div>
     <div class="acts">${waPair(b.phone, checkText(b), b.chk_sent ? 'اتبعتت' : 'ابعتي الرسالة', `chk_sent:${b.id}`, b.chk_sent)}</div>
   </div>`).join('') : '<div class="empty">مفيش رسايل النهارده</div>';
+}
+function renderRem() {
+  const P = remindPlan();
+  if (!P || !P.targets.length) { $('#remwhen').textContent = 'التذكيرات بتتبعت الجمعة الصبح (للأحد والاتنين) والاتنين الصبح (للأربع والخميس).'; $('#remlist').innerHTML = '<div class="empty">مفيش تذكيرات النهارده</div>'; $('#remdone').textContent = ''; return 0 }
+  const start = parse(P.send).getTime();
+  const R = B.filter(b => P.targets.includes(b.day) && b.phone && !b.no_show && b.status === 'wait' && !(b.created_at && Date.parse(b.created_at) >= start))
+    .sort((a, b) => (a.remind_sent ? 1 : 0) - (b.remind_sent ? 1 : 0) || a.day.localeCompare(b.day) || a.id - b.id);
+  const left = R.filter(b => !b.remind_sent).length;
+  $('#remwhen').textContent = 'حجوزات ' + P.targets.map(k => parse(k).toLocaleDateString('ar-EG', { weekday: 'long' })).join(' و');
+  $('#remdone').textContent = R.length ? `اتبعت ${R.length - left} من ${R.length}` : '';
+  $('#remlist').innerHTML = R.length ? R.map(b => `<div class="row">
+    <div class="turn num ${b.remind_sent ? 'ok' : ''}">${b.remind_sent ? '✓' : '·'}</div>
+    <div><div class="nm">${esc(b.name)}</div><div class="meta"><span>${esc(longDay(b.day))}</span><span>${esc(b.type)}</span><span class="num" dir="ltr">${esc(b.phone)}</span></div></div>
+    <div class="acts">${waPair(b.phone, remindText(b), b.remind_sent ? 'اتبعت' : 'ابعتي التذكير', `remind_sent:${b.id}`, b.remind_sent)}</div>
+  </div>`).join('') : '<div class="empty">مفيش حجوزات محتاجة تذكير</div>';
+  return left;
 }
 function render() {
   COPY = [];
